@@ -5,18 +5,18 @@ Inspired by the developer experience of discord.py, but implemented independentl
 [Matador developer documentation](https://matador.chat/developers/docs).
 
 **Status:** 0.1.0a2 — alpha. Protocol fixtures and local mock-server tests are included.
-The gateway and prefix pipeline have been regression-tested against local protocol fixtures. Live bot authentication/event delivery still needs confirmation with a real Matador token.
+Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
 ## Installation
 
-Python 3.10 or later. Once the distribution is published to PyPI:
+Python 3.10 or later. Install the alpha release from [PyPI](https://pypi.org/project/Matador.py/):
 
 ```bash
 python -m pip install --pre Matador.py
 ```
 
-The import name is `matador`. For now, install from a local checkout of this repository:
+`--pre` allows pip to install pre-release versions. The import name is `matador`. To develop from a local checkout:
 
 ```bash
 git clone https://github.com/resisigu/Matador.py.git
@@ -28,8 +28,10 @@ python -m pip install -e .
 
 1. Create an app in the [developer portal](https://matador.chat/developers).
 2. Open **Bot**, reset/copy its token, and enable **Message content** if you want prefix commands.
-3. Invite the bot to a server with the app's invitation link.
+3. Invite the bot to a server and give it permission to view and send messages in the channels you want to use.
 4. Set your token and application ID in your environment. Never commit a bot token.
+
+Save the following Python example as `bot.py`, then set your credentials and run it:
 
 ```bash
 export MATADOR_TOKEN="YOUR_BOT_TOKEN"
@@ -66,7 +68,9 @@ If prefix commands do not respond, use `commands.Bot("!", debug=True)` or set `M
 > Matador's documented command registration is a bulk **replacement** of your application's commands.
 > Define the full command set before startup. While developing, use
 > `commands.Bot(command_server="SERVER_ID")` to limit registration to your test server.
-> Disable startup registration with `auto_sync=False` if you share the application with another process.
+> Without `command_server`, commands are registered globally. Disable startup registration with `auto_sync=False` if you share the application with another process.
+
+If no message event appears, check the bot's channel visibility first. Message content must be enabled in the developer portal for ordinary prefix messages.
 
 ## Features
 
@@ -79,11 +83,13 @@ If prefix commands do not respond, use `commands.Bot("!", debug=True)` or set `M
 | Application commands | `@bot.slash_command()`, text/number/flag/person/channel/role options, context commands |
 | Messages | Send, reply, read, edit, cards, buttons, menus, previews |
 | Interactions | Respond, private response, defer, edit/delete response, button/menu/form/suggest handlers |
-| Server APIs | Create channels with permission overwrites, retrieve members |
+| Server APIs | Create channels with permission overwrites and optional `parent_id`, retrieve members |
 | Incoming endpoints | HMAC-SHA256 webhook signature verifier |
 | Posting webhooks | Standalone send, edit and delete |
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
+
+Channel category creation/editing has no dedicated helper in this release. `create_channel` accepts a `kind` and `parent_id`, but available category kinds and live behavior need confirmation. File uploads are experimental. Successful message sends or edits can return `None` if the server returns an empty response.
 
 ### Cards and buttons
 
@@ -136,10 +142,11 @@ client.run()
 python -m pip install -e ".[dev]"
 python -m unittest discover -s tests -v
 python -m build
+python tests/check_distribution.py dist
 python -m twine check dist/*
 ```
 
-The local tests simulate the documented protocol. No live account or token is required.
+The `tests/` directory is excluded from the PyPI wheel and source distribution. The local tests simulate the documented protocol. No live account or token is required.
 See the API guide for coverage and intentionally unsupported or experimental features.
 
 ## License
