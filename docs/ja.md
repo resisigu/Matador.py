@@ -12,17 +12,17 @@ Matador.chat向けの非公式Python SDKです。discord.pyに慣れた開発者
 
 1. MatadorのDeveloper Portalでアプリを作成。
 2. Bot画面からトークンを取得し、アプリIDを控える。
-3. 招待リンクからテスト用サーバーに追加。
+3. 招待リンクからサーバーに追加し、利用するチャンネルの閲覧・送信権限を付与。
 4. テキストコマンドを使う場合は、BotのMessage contentを有効にする。
 
 ```bash
-python -m pip install -e .
+python -m pip install --pre Matador.py
 export MATADOR_TOKEN="トークン"
 export MATADOR_APP_ID="アプリID"
-python examples/basic.py
+python bot.py
 ```
 
-PyPI公開後は `python -m pip install --pre Matador.py` でインストールできる予定です。トークンはGitHubに公開しないでください。
+PyPIからインストールできます。`--pre` はアルファ版を対象にする指定です。トークンはGitHubに公開しないでください。
 
 ```python
 from matador.ext import commands
@@ -61,4 +61,4 @@ MATADOR_DEBUG=1 python tests/live_bot.local.py
 
 詳細は [APIガイド](guide.md) と [サンプル](../examples/) を参照してください。
 
-**注意:** 現在はアルファ版です。公式ドキュメントを基に実装・モックテストしていますが、実際のBotトークンを使った結合テストは未実施です。公開されていない機能やDiscord独自の権限・Intent仕様は含めていません。
+**注意:** 現在はアルファ版です。公式ドキュメントを基に実装・モックテストしていますが、Gateway認証とプレフィックス・スラッシュコマンドは実Botで確認されていますが、他の機能の実環境互換性は未確認のものがあります。公開されていない機能やDiscord独自の権限・Intent仕様は含めていません。
