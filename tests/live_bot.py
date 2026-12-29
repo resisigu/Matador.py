@@ -39,6 +39,26 @@ async def on_ready():
         print("Slash command sync disabled. Set APP_ID and TEST_SERVER_ID to test it.")
 
 
+@bot.listen("raw_event")
+async def debug_raw_event(event_type: str, data):
+    normalized = event_type.upper().replace(".", "_")
+    if "MESSAGE" in normalized:
+        if isinstance(data, dict):
+            content = data.get("content")
+            nested = data.get("message")
+            if content is None and isinstance(nested, dict):
+                content = nested.get("content")
+            author = data.get("author")
+            print(
+                f"[RAW MESSAGE EVENT] type={event_type!r} "
+                f"keys={sorted(data.keys())} "
+                f"content={content!r} "
+                f"author_id={author.get('id') if isinstance(author, dict) else None}"
+            )
+        else:
+            print(f"[RAW MESSAGE EVENT] type={event_type!r} payload_type={type(data).__name__}")
+
+
 @bot.listen("message")
 async def debug_message(message: matador.Message):
     author = message.author
