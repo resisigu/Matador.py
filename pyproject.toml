@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "Matador.py"
-version = "0.1.0a5"
+version = "0.2.0"
 description = "Asynchronous Python toolkit for building Matador.chat bots"
 readme = "README.md"
 license = "MIT"
@@ -14,7 +14,7 @@ dependencies = ["aiohttp>=3.10,<4"]
 authors = [{name = "resisigu"}]
 keywords = ["matador", "matador.chat", "bot", "asyncio", "sdk"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",

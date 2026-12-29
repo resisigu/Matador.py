@@ -1,15 +1,15 @@
 # Publishing Matador.py
 
-The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), while the Python import is `matador`. Version 0.1.0a2 has already been published. Check PyPI for the latest release.
+The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), while the Python import is `matador`. The project has previously published pre-release distributions. Each new release must use a previously unused version.
 
-## Pre-release checklist
+## Release checklist
 
 - [ ] Verify the existing MIT license and package metadata.
 - [ ] Test against an actual invited bot in a private test server using the [manual test bot](https://github.com/resisigu/Matador.py/tree/main/tests) (message, command sync, interactions, reconnect, model shapes).
 - [ ] Verify the experimental file upload encoding and other incomplete response schemas.
-- [ ] Set a new, unused version in pyproject.toml, matador/__init__.py and the README consistently. PyPI does not allow replacing an existing distribution filename.
+- [ ] Set the version in pyproject.toml and matador/__init__.py consistently.
 - [ ] Run the test suite and build/check the distributions.
-- [ ] Decide whether to make this currently private GitHub repository public. PyPI distribution visibility is independent.
+- [ ] Confirm that the new version has not already been uploaded to PyPI. Review repository visibility and keep credentials out of version control.
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -33,8 +33,8 @@ Alternatively, if you have a PyPI project/API token, use `python -m twine upload
 After publication check the project page and install in a fresh virtual environment:
 
 ```bash
-python -m pip install --pre Matador.py
+python -m pip install -U Matador.py
 python -c "import matador; print(matador.__version__)"
 ```
 
-The existing repository MIT license is preserved. For every new release, build and publish a new version; do not rerun a successful release using the same version.
+For a fresh environment, `python -m pip install Matador.py` is sufficient for regular releases starting with 0.2.0. The repository uses the MIT license.

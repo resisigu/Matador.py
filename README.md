@@ -4,19 +4,19 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.1.0a5 — development alpha. Protocol fixtures and local mock-server tests are included. The latest published release may differ; check PyPI.
+**Status:** 0.2.0 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
 Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
 ## Installation
 
-Python 3.10 or later. Install the alpha release from [PyPI](https://pypi.org/project/Matador.py/):
+Python 3.10 or later. Install from [PyPI](https://pypi.org/project/Matador.py/):
 
 ```bash
-python -m pip install --pre Matador.py
+python -m pip install Matador.py
 ```
 
-`--pre` allows pip to install pre-release versions. The import name is `matador`. To develop from a local checkout:
+Starting with 0.2.0, no `--pre` flag is required. To upgrade an existing installation, run `python -m pip install -U Matador.py`. The import name is `matador`. To develop from a local checkout:
 
 ```bash
 git clone https://github.com/resisigu/Matador.py.git
@@ -89,7 +89,7 @@ If no message event appears, check the bot's channel visibility first. Message c
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
 
-The 0.1.0a5 development release expands experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
+The 0.2.0 release includes experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
 
 | Experimental APIs | Helpers |
 | --- | --- |

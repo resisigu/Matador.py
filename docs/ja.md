@@ -16,13 +16,13 @@ Matador.chat向けの非公式Python SDKです。discord.pyに慣れた開発者
 4. テキストコマンドを使う場合は、BotのMessage contentを有効にする。
 
 ```bash
-python -m pip install --pre Matador.py
+python -m pip install Matador.py
 export MATADOR_TOKEN="トークン"
 export MATADOR_APP_ID="アプリID"
 python bot.py
 ```
 
-PyPIからインストールできます。`--pre` はアルファ版を対象にする指定です。トークンはGitHubに公開しないでください。
+0.2.0以降は通常リリースとしてPyPIからインストールできます。`--pre` は不要です。既存のインストールを更新する場合は `python -m pip install -U Matador.py` を使用してください。トークンはGitHubに公開しないでください。
 
 ```python
 from matador.ext import commands
@@ -59,7 +59,7 @@ MATADOR_DEBUG=1 python tests/live_bot.local.py
 
 トークンを入れたローカルファイルは上書きしないでください。診断ログはイベント名と受信状況、本文の有無、コマンドの実行結果を表示します（トークンや本文は出力しません）。`MESSAGE_CREATE` が来ない場合は、Botのチャンネルアクセス権限とMessage content設定を確認し、再接続してください。設定が合っていても受信できない場合は、Matador側の配信状況を調べる必要があります。通常は `command_server` を指定しない場合、スラッシュコマンドは全サーバー向けに登録されます。
 
-## 0.1.0a5の実験機能
+## 0.2.0の実験機能
 
 カテゴリ作成・子チャンネル作成、チャンネルのトピック・権限設定・削除、履歴取得、ピン、リアクション、入力中表示、メッセージ削除、ロール作成・名前変更・削除・付与・解除、Kick/Ban/Unbanを追加しました。
 
@@ -92,4 +92,4 @@ await category.set_permissions("ユーザーIDを数字に置き換える", memb
 
 詳細は [APIガイド](guide.md) と [サンプル](../examples/) を参照してください。
 
-**注意:** 現在はアルファ版です。公式ドキュメントを基に実装・モックテストしていますが、Gateway認証とプレフィックス・スラッシュコマンドは実Botで確認されていますが、他の機能の実環境互換性は未確認のものがあります。公開されていない機能やDiscord独自の権限・Intent仕様は含めていません。
+**注意:** 0.2.0は通常リリースですが、引き続き開発中です。Gateway認証とプレフィックス・スラッシュコマンドは実Botで確認されています。他の機能にはモックテストのみの実験的APIが含まれ、実環境での互換性を保証するものではありません。

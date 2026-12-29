@@ -1,6 +1,6 @@
 # Matador.py API guide
 
-This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Treat this first release as an alpha, not a drop-in replacement for discord.py.
+This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.2.0 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
 
 ## Instantiate a client
 
@@ -60,7 +60,7 @@ Message sends and edits return a Message when the response contains a message ob
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
-## Experimental community API helpers (0.1.0a5)
+## Experimental community API helpers (0.2.0)
 
 These routes and wire values are informed by the independent [Torero 1.9.1 SDK](https://docs.rs/torero/1.9.1/torero/). Category creation and nesting were observed in Matador's web UI; the new Python helpers have been checked against a mock server, **not a live Bot token**. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
 
