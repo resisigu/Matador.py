@@ -38,7 +38,7 @@ The local copy is ignored by Git. Alternatively, run the original script without
 python tests/live_bot.local.py
 ```
 
-Try these messages in the private test server:
+When a message arrives, the terminal prints a `[MESSAGE]` line with its channel, author, bot flag, and content. This is diagnostic output; it does not print tokens or raw interaction payloads.\n\nIf `content=''` or the `[MESSAGE]` line never appears, the gateway delivery/schema needs investigation. If the line shows `!ping` but no reply appears, check the following `[ERROR]` output for the command/reply failure.\n\nTry these messages in the private test server:
 - `!ping` (reply)
 - `!add 2 3` (integer arguments)
 - `!echo hello world` (trailing text argument)

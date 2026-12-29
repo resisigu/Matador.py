@@ -39,6 +39,17 @@ async def on_ready():
         print("Slash command sync disabled. Set APP_ID and TEST_SERVER_ID to test it.")
 
 
+@bot.listen("message")
+async def debug_message(message: matador.Message):
+    author = message.author
+    print(
+        f"[MESSAGE] channel={message.channel_id} "
+        f"author={author.name if author else 'unknown'} "
+        f"bot={author.bot if author else 'unknown'} "
+        f"content={message.content!r}"
+    )
+
+
 @bot.command()
 async def ping(ctx: commands.Context):
     await ctx.reply("Pong!")
