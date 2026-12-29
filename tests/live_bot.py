@@ -3,6 +3,7 @@
 import asyncio
 from getpass import getpass
 import os
+from uuid import uuid4
 
 import matador
 from matador.ext import commands
@@ -34,7 +35,7 @@ async def on_ready():
     print(f"Logged in as {bot.user}")
     print(f"SDK version: {matador.__version__}; source: {matador.__file__}", flush=True)
     print(f"Cached servers: {len(bot.servers)}")
-    print(f"Try {PREFIX}ping, {PREFIX}add 2 3, {PREFIX}echo hello, {PREFIX}card")
+    print(f"Try {PREFIX}ping, {PREFIX}add 2 3, {PREFIX}echo hello, {PREFIX}card, {PREFIX}sdkhelp")
     if bot.auto_sync:
         print("Slash commands registered in the test server: /sdk_ping, /sdk_poll, /sdk_wait")
     else:
@@ -136,6 +137,96 @@ async def on_error(event, error):
     # Avoid printing credentials or interaction tokens in raw exceptions.
     detail = f"HTTP {error.status}, code={error.code}" if isinstance(error, matador.HTTPException) else type(error).__name__
     print(f"[ERROR] {event}: {detail}")
+
+
+
+# These commands only run in the explicitly configured private test server.
+# Created resources are retained, even on failure, for manual inspection.
+@bot.command()
+async def sdkhelp(ctx: commands.Context):
+    await ctx.reply(
+        "Live tests: !ping, !add 2 3, !echo hello, !card, "
+        "!sdkinfo, !sdkmessage, !sdkresources. "
+        "The last command creates a category, channel and role in TEST_SERVER_ID."
+    )
+
+
+def test_server(ctx: commands.Context):
+    if not TEST_SERVER_ID or ctx.server is None or ctx.server.id != TEST_SERVER_ID:
+        raise ValueError("This test is restricted to TEST_SERVER_ID")
+    return ctx.server
+
+
+@bot.command()
+async def sdkinfo(ctx: commands.Context):
+    server = test_server(ctx)
+    await ctx.reply(
+        f"SDK {matador.__version__}; server={server.name}; "
+        f"cached channels={len(server.channels)}, categories={len(server.categories)}"
+    )
+
+
+@bot.command()
+async def sdkmessage(ctx: commands.Context):
+    test_server(ctx)
+    channel = ctx.channel
+    await channel.trigger_typing()
+    msg = await channel.send("Matador.py message test")
+    if msg is None:
+        await ctx.reply("Send succeeded with no message ID; edit/pin/reaction/delete skipped.")
+        return
+    steps = [
+        ("fetch", lambda: channel.fetch_message(msg.id)),
+        ("edit", lambda: msg.edit("Matador.py edited message test")),
+        ("reaction add", lambda: msg.add_reaction("👍")),
+        ("reaction remove", lambda: msg.remove_reaction("👍")),
+        ("pin", msg.pin), ("pins", channel.pins), ("unpin", msg.unpin),
+        ("history", channel.history), ("delete", msg.delete),
+    ]
+    results = []
+    for name, action in steps:
+        try:
+            await action()
+            results.append(name + ": OK")
+        except Exception as exc:
+            results.append(name + ": " + (f"HTTP {exc.status}" if isinstance(exc, matador.HTTPException) else type(exc).__name__))
+    await ctx.reply("Message test: " + "; ".join(results))
+
+
+@bot.command()
+async def sdkresources(ctx: commands.Context):
+    server = test_server(ctx)
+    suffix = uuid4().hex[:8]
+    category = channel = role = None
+    results = []
+    async def step(name, action):
+        try:
+            value = await action()
+            results.append(name + ": OK")
+            return value
+        except Exception as exc:
+            results.append(name + ": " + (f"HTTP {exc.status}" if isinstance(exc, matador.HTTPException) else type(exc).__name__))
+            return None
+
+    category = await step("category create", lambda: server.create_category("sdk-" + suffix))
+    role = await step("role create", lambda: server.create_role("sdk-" + suffix, permissions=0))
+    if category is not None:
+        results.append("category ID: " + category.id)
+        await step("category rename", lambda: category.rename("sdk-renamed-" + suffix))
+        channel = await step("text create", lambda: server.create_text_channel("sdk-" + suffix, category=category))
+    if channel is not None:
+        results.append("channel ID: " + channel.id)
+        await step("topic", lambda: channel.set_topic("Matador.py live test"))
+    if role is not None:
+        results.append("role ID: " + role.id)
+        await step("role edit", lambda: role.edit(name="sdk-renamed-" + suffix, permissions=0, hoist=True, mentionable=False))
+    if role is not None and category is not None:
+        await step("category overwrite", lambda: category.set_permissions(role, view_channels=False))
+        await step("overwrite delete", lambda: category.delete_overwrite(role))
+    if ctx.author is not None:
+        await step("fetch member", lambda: server.fetch_member(ctx.author.id))
+    print("[Live test] " + "; ".join(results), flush=True)
+    await ctx.reply("Resource test: " + "; ".join(results) + ". Resources remain for inspection.")
 
 
 if __name__ == "__main__":

@@ -60,3 +60,14 @@ Slash command synchronization replaces **all** commands for the application with
 Stop with Ctrl+C. Do not commit a real token. If you accidentally expose a token, reset it in the portal immediately.
 
 The manual bot is not executed by CI and is not distributed on PyPI.
+
+### 0.2.0 live probes
+
+Pull the latest code, then run `python tests/live_bot.py` and enter the Bot token at the hidden prompt. Set both `MATADOR_APP_ID` and `MATADOR_TEST_SERVER` to enable slash command registration and server-scoped probes. This avoids overwriting your existing local token file.
+
+- `!sdkhelp`: command list.
+- `!sdkinfo`: cached server and category counts.
+- `!sdkmessage`: sends a test message and attempts fetch, edit, reaction, pin, unpin, history and deletion. Individual failures are reported.
+- `!sdkresources`: creates a uniquely named category, text channel and zero-permission role, then tests rename, role edit, category overwrite and member fetch. Resources are retained even if a step fails; inspect and delete them manually.
+
+Run these only in a dedicated private test server. The bot requires the corresponding server and channel permissions. The resource probe does not validate voice channels, role ordering, member role assignment, kick/ban, file uploads, OAuth, webhooks, reconnection, or effective inherited permissions. Those require separate targeted tests or fixtures; passing these probes does not establish that all SDK functions work.
