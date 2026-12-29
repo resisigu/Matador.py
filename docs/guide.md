@@ -60,9 +60,9 @@ Message sends and edits return a Message when the response contains a message ob
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
-## Experimental community API helpers (0.1.0a4)
+## Experimental community API helpers (0.1.0a5)
 
-These routes and wire values are informed by the independent [Torero 1.3.0 SDK](https://docs.rs/torero/1.3.0/torero/). Category creation and nesting were observed in Matador's web UI; the new Python helpers have been checked against a mock server, **not a live Bot token**. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
+These routes and wire values are informed by the independent [Torero 1.9.1 SDK](https://docs.rs/torero/1.9.1/torero/). Category creation and nesting were observed in Matador's web UI; the new Python helpers have been checked against a mock server, **not a live Bot token**. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
 
 ```python
 server = bot.get_server("123")
@@ -75,12 +75,37 @@ if server is not None:
 ```
 
 - `ChannelKind`: text, voice, category, announcement, forum, stage. Use `create_channel(name, kind=matador.ChannelKind.forum)` on a Server for other kinds. Category IDs can be used as `parent_id`. `channel.category` and `server.categories` rely on the local cache.
-- Channel operations: `set_topic(topic)`, `delete()`, `set_overwrite(PermissionOverwrite(...))`, `delete_overwrite(target)`. Category rename and reorder are not implemented.
-- Role operations: `server.create_role(name, permissions=0)`, `rename_role(role, name)`, `delete_role(role)`, `add_role(person, role)`, `remove_role(person, role)`. Permission masks are Matador's unsigned 64-bit values.
+- Channel operations: `set_topic(topic)`, `delete()`, `set_overwrite(PermissionOverwrite(...))`, `delete_overwrite(target)`. Category/channel rename is supported by `rename(name)`; channel reorder is not implemented.
+- Role operations: `server.create_role(name, permissions=0)`, `rename_role(role, name)`, `delete_role(role)`, `add_role(person, role)`, `remove_role(person, role)`. Also `role.edit(...)`, `server.edit_role(role, ...)`, and `server.reorder_roles(roles)`. Permission masks are Matador's unsigned 64-bit values.
 - Moderation: `server.kick(person)`, `ban(person)`, `unban(person)`. These are explicit actions, not automatic moderation.
 - Message operations: `channel.history(before=...)` (one page; alternatively `after` or `around`), `channel.pins()`, `channel.trigger_typing()`, `message.pin()`, `unpin()`, `add_reaction(emoji)`, `remove_reaction(emoji)`, `delete()`.
 
 All requests use the existing Bot authorization transport; 403/404 errors are returned to the caller. The server remains the authority for access and feature availability.
+
+### Named permissions and detailed role edits
+
+```python
+P = matador.Permissions
+role = await server.create_role(
+    "Support", permissions=P.from_flags(view_channels=True, send_messages=True)
+)
+await role.edit(hoist=True, mentionable=False)
+
+category = await server.create_category(
+    "Support",
+    overwrites=[matador.PermissionOverwrite.from_flags(role, view_channels=True)],
+)
+await category.set_permissions(role, view_channels=True, send_messages=False)
+await category.set_permissions("789", member=True, view_channels=True)
+await category.delete_overwrite("789")
+```
+
+- `Permissions` contains the 26 named bits from the community SDK; bit 12 is unknown. Flags can be combined with `|`, constructed from lowercase keyword names using `from_flags`, and modified with `with_flags` (which retains unknown bits). `contains` checks literal bits, not effective access.
+- `set_permissions` replaces the entire overwrite for one target. `True` allows, `False` denies, and `None` or omission is neutral. A raw member ID requires `member=True`; a User/Member model is detected automatically. Use `delete_overwrite` to remove the rule. Category propagation to child channels is server-controlled and not assumed by the SDK.
+- `role.edit(name=..., permissions=..., hoist=..., mentionable=...)` patches only supplied fields. Permissions replace the full mask, including zero. `role.permissions` is a mask or `None` if absent; use `role.permissions.with_flags(...)` only when you have a current mask. The model updates locally after a successful edit, not a fresh fetch.
+- `server.reorder_roles([...])` submits the entire ordered list of role IDs once. The SDK does not infer which end has higher rank; verify the correct order on a test server before using it.
+- Role colour and icon editing are not implemented: their Bot API fields and upload contract are unverified. The web UI supports them but may use different endpoints.
+- Selfbots are not supported. The Bot client requires a Bot token. `OAuthClient` supports authorized user profile and server lookup as documented; it does not provide user-session message automation. Do not extract or share browser session credentials.
 
 ## Commands
 

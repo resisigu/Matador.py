@@ -58,6 +58,30 @@ class BuildersTest(unittest.TestCase):
         self.assertEqual(query["response_type"], ["code"])
         self.assertEqual(query["state"], ["unique-state"])
 
+    def test_permission_flags(self):
+        P = matador.Permissions
+        self.assertEqual(int(P.ADMINISTRATOR), 1)
+        self.assertEqual(int(P.VIEW_CHANNELS | P.SEND_MESSAGES), 3072)
+        self.assertTrue(P.from_flags(send_messages=True).contains(P.SEND_MESSAGES))
+        self.assertEqual(P(1 << 63).with_flags(view_channels=True).to_dict(),
+                         str((1 << 63) | 1024))
+        self.assertEqual(P.VIEW_CHANNELS.with_flags(view_channels=False), P.NONE)
+        self.assertEqual(matador.PermissionOverwrite.from_flags(
+            1, view_channels=True, send_messages=False, read_history=None).to_dict(),
+            {"target": "1", "member": False, "allow": "1024", "deny": "2048"})
+        for value in (-1, 2**64, "no", " 1"):
+            with self.assertRaises(ValueError):
+                matador.PermissionOverwrite(1, allow=value).to_dict()
+        for value in (True, 1.5):
+            with self.assertRaises(TypeError):
+                matador.PermissionOverwrite(1, allow=value).to_dict()
+        with self.assertRaises(ValueError):
+            matador.PermissionOverwrite(1, allow=1, deny=1).to_dict()
+        with self.assertRaises(ValueError):
+            P.from_flags(invented_permission=True)
+        with self.assertRaises(TypeError):
+            P.from_flags(view_channels=1)
+
     def test_ids(self):
         self.assertEqual(matador.utils.mention(123), "<@123>")
         self.assertEqual(matador.utils.role_mention("123"), "<@&123>")
@@ -133,13 +157,15 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"id": "13", "name": body["name"]})
             if path == "/api/v1/servers/2/roles" and request.method == "POST":
                 return web.json_response("71")
+            if path == "/api/v1/servers/2/roles" and request.method == "PUT":
+                return web.Response(status=204)
             if request.method in ("PUT", "DELETE") and (
                 "/roles/" in path or "/bans/" in path or "/overwrites/" in path
                 or "/reactions/" in path or "/pins/" in path or "/messages/" in path
                 or "/members/" in path or path == "/api/v1/channels/13"
             ):
                 return web.Response(status=204)
-            if request.method == "PATCH" and ("/roles/" in path or path == "/api/v1/channels/13"):
+            if request.method == "PATCH" and ("/roles/" in path or path in ("/api/v1/channels/12", "/api/v1/channels/13")):
                 return web.Response(status=204)
             if path == "/api/v1/channels/13/typing" and request.method == "POST":
                 return web.Response(status=204)
@@ -425,6 +451,59 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, output)
         finally:
             await bot.close()
+
+    async def test_category_named_permissions(self):
+        await self.client.login("test-token")
+        server = matador.Server(self.client, {"id": "2"})
+        role = matador.Role(self.client, {"id": "71", "server_id": "2"})
+        category = await server.create_category("private", overwrites=[
+            matador.PermissionOverwrite.from_flags(role, view_channels=False)])
+        self.assertEqual(self.calls[-1][3]["overwrites"], [
+            {"target": "71", "member": False, "allow": "0", "deny": "1024"}])
+        await category.set_permissions(role, send_messages=False, view_channels=True)
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/channels/12/overwrites/71"))
+        self.assertEqual(self.calls[-1][3], {"target": "71", "member": False,
+                                             "allow": "1024", "deny": "2048"})
+        user = matador.User(self.client, {"id": "5"})
+        await category.set_permissions(user, view_channels=True, send_messages=None)
+        self.assertTrue(self.calls[-1][3]["member"])
+        await category.delete_overwrite(user)
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/channels/12/overwrites/5"))
+        await category.rename("renamed")
+        self.assertEqual(category.name, "renamed")
+        self.assertEqual(self.calls[-1][3], {"name": "renamed"})
+        with self.assertRaises(ValueError):
+            await category.set_permissions(role, member=True, view_channels=True)
+
+    async def test_role_details(self):
+        await self.client.login("test-token")
+        server = matador.Server(self.client, {"id": "2"})
+        role = await server.create_role("new", permissions=matador.Permissions.VIEW_CHANNELS)
+        self.assertEqual(role.permissions, matador.Permissions.VIEW_CHANNELS)
+        await role.edit(name="updated", permissions=0, hoist=False, mentionable=True)
+        self.assertEqual(self.calls[-1][:2], ("PATCH", "/api/v1/servers/2/roles/71"))
+        self.assertEqual(self.calls[-1][3], {"name": "updated", "permissions": "0",
+                                             "hoist": False, "mentionable": True})
+        self.assertEqual(role.name, "updated")
+        self.assertEqual(role.permissions, matador.Permissions.NONE)
+        self.assertIs(role.hoist, False)
+        self.assertIs(role.mentionable, True)
+        await server.edit_role(role, hoist=True)
+        self.assertEqual(self.calls[-1][3], {"hoist": True})
+        await server.reorder_roles([role, "72"])
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/servers/2/roles"))
+        self.assertEqual(self.calls[-1][3], ["71", "72"])
+        for args in ([], [role, "71"]):
+            with self.assertRaises(ValueError):
+                await server.reorder_roles(args)
+        with self.assertRaises(ValueError):
+            await role.edit()
+        with self.assertRaises(TypeError):
+            await role.edit(mentionable=1)
+        with self.assertRaises(ValueError):
+            await role.edit(permissions=-1)
+        with self.assertRaises(ValueError):
+            await self.client.edit_role("3", role, name="wrong server")
 
     async def test_experimental_channel_and_message_apis(self):
         await self.client.login("test-token")

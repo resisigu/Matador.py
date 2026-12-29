@@ -17,7 +17,7 @@ async def main() -> None:
     server_id = input("Test server ID: ").strip()
     if not server_id:
         raise SystemExit("Test server ID required")
-    if input(f"Create a category and channel in server {server_id}? [y/N] ").lower() != "y":
+    if input(f"Create a category, channel and test role in server {server_id}? [y/N] ").lower() != "y":
         return
     token = os.environ.get("MATADOR_TOKEN") or getpass("Test BOT token: ")
     suffix = uuid4().hex[:8]
@@ -26,6 +26,15 @@ async def main() -> None:
         try:
             category = await client.create_category(server_id, "sdk-test-" + suffix)
             print("Category created:", category.id)
+            role = await client.create_role(server_id, "sdk-test-" + suffix, permissions=0)
+            print("Role created:", role.id)
+            await role.edit(hoist=True, mentionable=False, permissions=0)
+            print("Role detail patch accepted; verify in UI")
+            # Scope the overwrite to the new, unassigned role only.
+            await category.set_permissions(role, view_channels=False, send_messages=False)
+            print("Category overwrite set; verify in UI")
+            await category.delete_overwrite(role)
+            print("Category overwrite removed")
             channel = await client.create_channel(server_id, "api-probe",
                                                   parent_id=category.id)
             print("Channel created:", channel.id)

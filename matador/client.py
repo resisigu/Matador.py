@@ -18,7 +18,7 @@ from .errors import InvalidData
 from .gateway import Gateway
 from .http import DEFAULT_URL, HTTPClient, segment
 from .models import Channel, ChannelKind, Interaction, Member, Message, Role, Server, User
-from .permissions import PermissionOverwrite
+from .permissions import PermissionOverwrite, permission_mask
 from .ui import message_payload, serialize
 from .utils import snowflake
 
@@ -449,6 +449,17 @@ class Client:
         return await self.create_channel(server, name, kind=ChannelKind.category.value,
                                          overwrites=overwrites)
 
+    async def rename_channel(self, channel: Any, name: str) -> None:
+        channel_id = snowflake(channel)
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Expected a nonempty channel name")
+        await self.request("PATCH", f"/api/v1/channels/{channel_id}", json={"name": name})
+        cached = self.get_channel(channel_id)
+        if cached is not None:
+            cached.raw["name"] = name
+        if isinstance(channel, Channel):
+            channel.raw["name"] = name
+
     async def set_channel_topic(self, channel: Any, topic: str) -> None:
         channel_id = snowflake(channel)
         await self.request("PATCH", f"/api/v1/channels/{channel_id}", json={"topic": topic})
@@ -509,14 +520,48 @@ class Client:
 
     async def create_role(self, server: Any, name: str, *, permissions: int | str = 0) -> Role:
         server_id = snowflake(server)
-        mask = snowflake(permissions)
+        mask = permission_mask(permissions)
         data = await self.request("POST", f"/api/v1/servers/{server_id}/roles",
                                   json={"name": name, "permissions": mask})
         return self._created_resource(Role, data, {"server_id": server_id, "name": name, "permissions": mask})
 
+    async def edit_role(self, server: Any, role: Any, *, name: str | None = None,
+                        permissions: int | str | None = None, hoist: bool | None = None,
+                        mentionable: bool | None = None) -> None:
+        """Experimental partial update. A supplied mask replaces all permission bits."""
+        server_id, role_id = snowflake(server), snowflake(role)
+        if isinstance(role, Role) and role.server_id not in (None, server_id):
+            raise ValueError("Role belongs to another server")
+        payload: dict[str, Any] = {}
+        if name is not None:
+            if not isinstance(name, str) or not name.strip() or any(ord(c) < 32 or ord(c) == 127 for c in name):
+                raise ValueError("Expected a nonempty role name without control characters")
+            payload["name"] = name
+        if permissions is not None:
+            payload["permissions"] = permission_mask(permissions)
+        for key, value in (("hoist", hoist), ("mentionable", mentionable)):
+            if value is not None:
+                if type(value) is not bool:
+                    raise TypeError(f"{key} must be a bool")
+                payload[key] = value
+        if not payload:
+            raise ValueError("Supply at least one role field to edit")
+        await self.request("PATCH", f"/api/v1/servers/{server_id}/roles/{role_id}", json=payload)
+        if isinstance(role, Role):
+            role.raw.update(payload)
+
     async def rename_role(self, server: Any, role: Any, name: str) -> None:
-        await self.request("PATCH", f"/api/v1/servers/{snowflake(server)}/roles/{snowflake(role)}",
-                           json={"name": name})
+        await self.edit_role(server, role, name=name)
+
+    async def reorder_roles(self, server: Any, roles: list[Any]) -> None:
+        """Submit the entire role order as provided, without assuming rank direction."""
+        server_id = snowflake(server)
+        if any(isinstance(role, Role) and role.server_id not in (None, server_id) for role in roles):
+            raise ValueError("Role belongs to another server")
+        ids = [snowflake(role) for role in roles]
+        if not ids or len(ids) != len(set(ids)):
+            raise ValueError("Supply a nonempty order of distinct role IDs")
+        await self.request("PUT", f"/api/v1/servers/{server_id}/roles", json=ids)
 
     async def delete_role(self, server: Any, role: Any) -> None:
         await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/roles/{snowflake(role)}")

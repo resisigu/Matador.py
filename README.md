@@ -4,7 +4,7 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.1.0a4 — development alpha. Protocol fixtures and local mock-server tests are included. The latest published release may differ; check PyPI.
+**Status:** 0.1.0a5 — development alpha. Protocol fixtures and local mock-server tests are included. The latest published release may differ; check PyPI.
 Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
@@ -89,13 +89,25 @@ If no message event appears, check the bot's channel visibility first. Message c
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
 
-The 0.1.0a4 development release adds experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
+The 0.1.0a5 development release expands experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
 
 | Experimental APIs | Helpers |
 | --- | --- |
-| Channels and categories | `create_category`, `create_text_channel`, `create_voice_channel`, `ChannelKind`, topic, deletion and overwrites |
+| Channels and categories | `create_category`, `create_text_channel`, `create_voice_channel`, `ChannelKind`, rename, topic, deletion and named permission overwrites |
 | Messages | One-page history, pins, reactions, typing and deletion |
-| Roles and moderation | Create, rename, delete and assign roles; kick, ban and unban |
+| Roles and moderation | Create, edit permissions/hoist/mentionability, reorder, delete and assign roles; kick, ban and unban |
+
+### Category and role permissions (experimental)
+
+```python
+P = matador.Permissions
+role = await server.create_role("Support", permissions=P.VIEW_CHANNELS | P.SEND_MESSAGES)
+await role.edit(hoist=True, mentionable=False)
+category = await server.create_category("Support")
+await category.set_permissions(role, view_channels=True, send_messages=True)
+```
+
+Channel/category overwrites replace the rule for the selected role or member; omitted flags are neutral. The server determines actual access and inheritance. Role colours and icons are not yet supported. Normal user-account automation (selfbots) is not supported; OAuth2 is available for documented, consented scopes.
 
 ### Cards and buttons
 

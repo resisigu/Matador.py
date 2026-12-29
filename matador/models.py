@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any, Mapping, TYPE_CHECKING
 
 from .errors import InteractionResponded, InvalidData
+from .permissions import PermissionOverwrite, Permissions, permission_mask
 from .ui import message_payload, serialize
 from .utils import channel_mention, mention, role_mention, snowflake
 
 if TYPE_CHECKING:
     from .client import Client
-    from .permissions import PermissionOverwrite
 
 
 class Model:
@@ -96,6 +96,30 @@ class Role(Model):
     def mention(self) -> str:
         return role_mention(self.id)
 
+    @property
+    def permissions(self) -> Permissions | None:
+        value = self.raw.get("permissions")
+        return Permissions(int(permission_mask(value))) if value is not None else None
+
+    @property
+    def hoist(self) -> bool | None:
+        return self.raw.get("hoist")
+
+    @property
+    def mentionable(self) -> bool | None:
+        return self.raw.get("mentionable")
+
+    @property
+    def position(self) -> int | None:
+        return self.raw.get("position")
+
+    async def edit(self, *, name: str | None = None, permissions: int | str | None = None,
+                   hoist: bool | None = None, mentionable: bool | None = None) -> None:
+        if self.server_id is None:
+            raise ValueError("Role has no server ID; use server.edit_role()")
+        await self._client.edit_role(self.server_id, self, name=name, permissions=permissions,
+                                     hoist=hoist, mentionable=mentionable)
+
 
 class Channel(Model):
     @property
@@ -133,6 +157,9 @@ class Channel(Model):
     async def trigger_typing(self) -> None:
         await self._client.trigger_typing(self.id)
 
+    async def rename(self, name: str) -> None:
+        await self._client.rename_channel(self, name)
+
     async def set_topic(self, topic: str) -> None:
         await self._client.set_channel_topic(self.id, topic)
 
@@ -141,6 +168,19 @@ class Channel(Model):
 
     async def set_overwrite(self, overwrite: PermissionOverwrite) -> None:
         await self._client.set_channel_overwrite(self.id, overwrite)
+
+    async def set_permissions(self, target: Any, *, member: bool | None = None,
+                              **flags: bool | None) -> None:
+        """Replace one overwrite on this channel/category with named tri-state flags.
+
+        Unspecified flags become neutral; use delete_overwrite to remove the rule.
+        For a raw member ID, pass member=True explicitly.
+        """
+        if member is None:
+            member = isinstance(target, User)
+        if isinstance(target, Role) and member or isinstance(target, User) and not member:
+            raise ValueError("Overwrite target type does not match member flag")
+        await self.set_overwrite(PermissionOverwrite.from_flags(target, member=member, **flags))
 
     async def delete_overwrite(self, target: Any) -> None:
         await self._client.delete_channel_overwrite(self.id, target)
@@ -186,6 +226,15 @@ class Server(Model):
 
     async def create_role(self, name: str, *, permissions: int | str = 0) -> Role:
         return await self._client.create_role(self.id, name, permissions=permissions)
+
+    async def edit_role(self, role: Any, *, name: str | None = None,
+                        permissions: int | str | None = None, hoist: bool | None = None,
+                        mentionable: bool | None = None) -> None:
+        await self._client.edit_role(self.id, role, name=name, permissions=permissions,
+                                     hoist=hoist, mentionable=mentionable)
+
+    async def reorder_roles(self, roles: list[Any]) -> None:
+        await self._client.reorder_roles(self.id, roles)
 
     async def rename_role(self, role: Any, name: str) -> None:
         await self._client.rename_role(self.id, role, name)
