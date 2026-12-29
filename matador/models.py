@@ -1,0 +1,247 @@
+"""Models retain raw API fields to remain forward-compatible with Matador."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any, Mapping, TYPE_CHECKING
+
+from .errors import InteractionResponded, InvalidData
+from .ui import message_payload, serialize
+from .utils import channel_mention, mention, role_mention, snowflake
+
+if TYPE_CHECKING:
+    from .client import Client
+
+
+class Model:
+    def __init__(self, client: Client, data: Mapping[str, Any]) -> None:
+        if not isinstance(data, Mapping):
+            raise InvalidData(f"Expected object for {type(self).__name__}")
+        self._client = client
+        self.raw = dict(data)
+
+    @property
+    def id(self) -> str:
+        return snowflake(self.raw["id"])
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return self.raw.get(name, default)
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} id={self.raw.get('id')!r}>"
+
+
+class User(Model):
+    @property
+    def name(self) -> str:
+        return str(self.raw.get("name") or self.raw.get("username") or "")
+
+    @property
+    def bot(self) -> bool:
+        return bool(self.raw.get("bot", False))
+
+    @property
+    def mention(self) -> str:
+        return mention(self.id)
+
+
+class Member(User):
+    @property
+    def user(self) -> User:
+        return User(self._client, self.raw["user"] if isinstance(self.raw.get("user"), dict) else self.raw)
+
+    @property
+    def id(self) -> str:
+        return self.user.id
+
+    @property
+    def name(self) -> str:
+        return self.user.name
+
+    @property
+    def bot(self) -> bool:
+        return self.user.bot
+
+    @property
+    def roles(self) -> list[Any]:
+        return list(self.raw.get("roles") or [])
+
+
+class Role(Model):
+    @property
+    def name(self) -> str:
+        return str(self.raw.get("name") or "")
+
+    @property
+    def mention(self) -> str:
+        return role_mention(self.id)
+
+
+class Channel(Model):
+    @property
+    def name(self) -> str:
+        return str(self.raw.get("name") or "")
+
+    @property
+    def server_id(self) -> str | None:
+        value = self.raw.get("server_id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def mention(self) -> str:
+        return channel_mention(self.id)
+
+    async def send(self, content: str | None = None, **kwargs: Any) -> Message:
+        return await self._client.send_message(self.id, content, **kwargs)
+
+    async def fetch_message(self, message_id: Any) -> Message:
+        return await self._client.fetch_message(self.id, message_id)
+
+    async def upload(self, path: str | Path, *, name: str | None = None) -> Any:
+        return await self._client.upload_file(self.id, path, name=name)
+
+
+class Server(Model):
+    @property
+    def name(self) -> str:
+        return str(self.raw.get("name") or "")
+
+    @property
+    def channels(self) -> list[Channel]:
+        return [ch for ch in self._client.channels if ch.server_id == self.id]
+
+    async def create_channel(self, name: str, **kwargs: Any) -> Channel:
+        return await self._client.create_channel(self.id, name, **kwargs)
+
+    async def fetch_member(self, person: Any) -> Member:
+        return await self._client.fetch_member(self.id, person)
+
+
+class Message(Model):
+    @property
+    def content(self) -> str:
+        return str(self.raw.get("content") or "")
+
+    @property
+    def channel_id(self) -> str:
+        return snowflake(self.raw["channel_id"])
+
+    @property
+    def author(self) -> User | None:
+        author = self.raw.get("author")
+        return User(self._client, author) if isinstance(author, dict) else None
+
+    @property
+    def channel(self) -> Channel:
+        return self._client.get_channel(self.channel_id) or Channel(self._client, {"id": self.channel_id})
+
+    @property
+    def server(self) -> Server | None:
+        value = self.raw.get("server_id") or self.channel.server_id
+        return self._client.get_server(value) if value is not None else None
+
+    async def reply(self, content: str | None = None, **kwargs: Any) -> Message:
+        return await self.channel.send(content, reply_to=self.id, **kwargs)
+
+    async def edit(self, content: str | None = None, **kwargs: Any) -> Message:
+        return await self._client.edit_message(self.channel_id, self.id, content, **kwargs)
+
+
+class Interaction(Model):
+    """An interaction has one initial response and may then be edited/deleted."""
+    def __init__(self, client: Client, data: Mapping[str, Any]) -> None:
+        super().__init__(client, data)
+        self._responded = False
+        self._updated = False
+        self._response_lock = asyncio.Lock()
+
+    @property
+    def kind(self) -> str:
+        return str(self.raw.get("kind") or "")
+
+    @property
+    def name(self) -> str:
+        return str(self.raw.get("name") or "")
+
+    @property
+    def user(self) -> User | None:
+        value = self.raw.get("user") or self.raw.get("person") or self.raw.get("author")
+        return User(self._client, value) if isinstance(value, dict) else None
+
+    @property
+    def channel_id(self) -> str | None:
+        value = self.raw.get("channel_id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def options(self) -> dict[str, Any]:
+        value = self.raw.get("options") or {}
+        if isinstance(value, dict):
+            return dict(value)
+        if isinstance(value, list):
+            return {str(item["name"] if "name" in item else item["id"]): item.get("value")
+                    for item in value if isinstance(item, dict) and ("name" in item or "id" in item)}
+        raise InvalidData("Unexpected interaction options format")
+
+    @property
+    def values(self) -> list[Any]:
+        return list(self.raw.get("values") or [])
+
+    @property
+    def responded(self) -> bool:
+        return self._responded
+
+    @property
+    def _path(self) -> str:
+        from .http import segment
+        return f"/api/v1/interactions/{segment(self.id)}/{segment(self.raw['token'])}"
+
+    async def respond(self, content: str | None = None, *,
+                      private: bool | None = None, wait: bool | None = None,
+                      update: bool | None = None, form: Any = None,
+                      choices: Any = None, **kwargs: Any) -> Any:
+        payload = message_payload(content, **kwargs)
+        if "files" in payload or "reply_to" in payload:
+            raise ValueError("Interaction response does not document files or reply_to")
+        for key, value in (("private", private), ("wait", wait), ("update", update),
+                           ("form", form), ("choices", choices)):
+            if value is not None:
+                payload[key] = serialize(value)
+        async with self._response_lock:
+            if self._responded:
+                raise InteractionResponded("Use edit_response after the initial response")
+            # The initial response has a five-second deadline, so don't auto-retry.
+            result = await self._client.http.request("POST", self._path, auth=False,
+                                                     json=payload, rate_retries=0)
+            self._responded = True
+            self._updated = bool(update)
+            return result
+
+    reply = respond
+    send = respond
+
+    async def defer(self, *, private: bool | None = None) -> Any:
+        return await self.respond(wait=True, private=private)
+
+    async def show_form(self, form: Any) -> Any:
+        return await self.respond(form=form)
+
+    async def suggest(self, choices: Any) -> Any:
+        return await self.respond(choices=choices)
+
+    async def edit_response(self, content: str | None = None, **kwargs: Any) -> Any:
+        async with self._response_lock:
+            if not self._responded:
+                raise InteractionResponded("Send an initial response first")
+            payload = message_payload(content, **kwargs)
+            if "files" in payload or "reply_to" in payload:
+                raise ValueError("Interaction response does not document files or reply_to")
+            if self._updated:
+                payload["update"] = True
+            return await self._client.http.request("PATCH", self._path, auth=False, json=payload)
+
+    async def delete_response(self) -> Any:
+        async with self._response_lock:
+            if not self._responded:
+                raise InteractionResponded("Send an initial response first")
+            return await self._client.http.request("DELETE", self._path, auth=False)

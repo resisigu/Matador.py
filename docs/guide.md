@@ -1,0 +1,159 @@
+# Matador.py API guide
+
+This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Treat this first release as an alpha, not a drop-in replacement for discord.py.
+
+## Instantiate a client
+
+```python
+client = matador.Client(base_url="https://matador.chat", app_id="123")
+```
+
+Arguments: `base_url` defaults to `MATADOR_URL` or the public origin; `app_id` defaults to `MATADOR_APP_ID`; `shard_id=0`, `shard_count=1`; `timeout=30` seconds, `max_rate_retries=5`, and an optional preexisting aiohttp session (the caller owns it).
+An HTTP URL is permitted only for local development. Do not send real credentials to an untrusted alternate origin.
+
+`await client.login(token)` authenticates and returns the raw response from `GET /api/v1/bot`.
+`await client.start(token)` also invokes `setup_hook()`, connects, and closes resources when finished.
+`client.run(token)` is the synchronous entry point.
+Use a new client after closing; `await client.close()` cancels active handlers and waiters.
+
+### Events
+
+| Handler | Arguments |
+|---|---|
+| `on_ready` | none; called again after reconnect |
+| `on_message`, `on_message_create` | `Message` |
+| `on_interaction` | `Interaction` |
+| `on_raw_event` | original event type and payload |
+| `on_error` | event name and exception |
+| other named events | original payload (lowercase gateway type) |
+
+Callbacks run concurrently; do not assume async handlers complete in order. Register multiple handlers using `@client.listen("message")` or `client.add_listener(func, "message")`.
+`await client.wait_for("message", check=lambda m: m.channel_id == "123", timeout=30)` waits for a future event. Checks must be synchronous.
+`client.ready_data` and `client.profile` retain raw data. User, server and channel caches are **best effort**: READY's complete schema is not documented. Caches are replaced on each READY and are not a live index of all server changes. Use REST or raw events when necessary.
+Message content, member data and presence require their corresponding settings in the portal; the SDK does not invent Discord-style intents or permission flags.
+
+Sharding: one client represents one shard. For four processes use shard_count=4 and shard_id 0 through 3. DMs go to shard 0 per the official docs. Auto-sync occurs on shard 0 only when commands are defined; coordinate deployments yourself.
+
+## Messages, channels and members
+
+```python
+channel = client.get_channel("123")  # cached, may be None
+message = await client.send_message("123", "Hello", previews=False)
+await message.reply("Reply")
+await message.edit("Changed", cards=[])
+message = await client.fetch_message("123", message.id)
+
+member = await client.fetch_member("456", "789")
+channel = await client.create_channel(
+    "456", "ticket", kind="text", topic="Help",
+    overwrites=[
+        matador.PermissionOverwrite("456", member=False, deny=1024),
+        matador.PermissionOverwrite("789", member=True, allow=1024),
+    ],
+)
+```
+
+Permission values are Matador's masks and decimal strings on the wire. Verify the applicable masks and bot permission settings before deploying.
+The SDK honors the documented partial message edit behavior (omitted fields stay and empty lists clear). Supply `files=[file_id, ...]` as the **complete** file list when editing. Omitted file IDs are removed by Matador.
+`await client.upload_file(channel_id, "/path/file.png")` uses an **experimental** raw binary body. The docs identify the upload route and name query but not the body or response schema. Validate in a live test before relying on it; you can call `client.request()` with the confirmed encoding instead.
+
+Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
+
+## Commands
+
+### Prefix commands
+
+```python
+@bot.command("add", aliases=["sum"])
+async def add(ctx, a: int, b: int):
+    await ctx.reply(str(a + b))
+
+@bot.command()
+async def say(ctx, *, text: str):
+    await ctx.send(text)
+```
+
+Supports quoted words (`!say "two words"`), optional defaults, variadic positional arguments, one trailing keyword-only remainder, and conversions to str/int/float/bool/User/Role/Channel. Unknown prefix commands are ignored.
+Use `@commands.check(predicate)` with a sync/async predicate receiving the context. `on_command_error(ctx, error)` can override default handling.
+Bot-originated messages are skipped when the author flag or bot's own ID is available.
+
+### Slash and context-menu commands
+
+```python
+@bot.slash_command(about="Pick a colour", options=[
+    commands.Option("colour", "A colour", choices=["pink", "blue"], required=True),
+])
+async def colour(interaction, colour: str):
+    await interaction.reply(colour)
+
+@bot.application_command("Inspect", kind="message", about="Inspect a message")
+async def inspect_message(interaction):
+    # Context-menu target payload shape is not fully documented.
+    await interaction.respond("Selected", private=True)
+```
+
+For slash commands options can be inferred from annotations. Types: str → text, int/float → number, bool → flag, User → person, Channel → channel, Role → role. An optional or defaulted option can be declared manually. User/role/channel arguments can be minimal model references if only an ID is supplied.
+Explicit options can be a list of `Option` or JSON-compatible dictionaries. `needs` is passed through as the native Matador value; no permission masks are assumed.
+`await bot.sync_commands()` replaces the entire remote command list; `server_id=` scopes replacement to a server. On startup, `MATADOR_APP_ID` is recommended because the bot profile schema is not fully documented.
+
+### Interactions
+
+Matador requires an initial answer within five seconds. Initial replies do not carry a bot Authorization header. For slow work:
+
+```python
+await interaction.defer(private=True)
+# ... finish work ...
+await interaction.edit_response("Done")
+```
+
+Send the final answer within fifteen minutes. Edits replace the whole response, so resend all fields to preserve them. `interaction.respond(update=True, ...)` updates a component's original message; subsequent edits keep the update flag.
+Use `interaction.delete_response()` to remove a response. `interaction.responded` protects against double responses in the same SDK object. Avoid replying again inside a generic event listener if a command callback handles that interaction.
+
+```python
+@bot.menu("place")
+async def place(interaction):
+    await interaction.respond(", ".join(interaction.values), private=True)
+
+@bot.button("report")
+async def report(interaction):
+    await interaction.show_form(matador.Form("report-form", "Report").add_field(
+        id="text", label="Details", long=True
+    ))
+
+@bot.form("report-form")
+async def report_form(interaction):
+    text = interaction.options.get("text", "")
+    await interaction.respond("Report received", private=True)
+```
+
+`@bot.autocomplete("command-or-suggestion-name")` handles a `suggest` interaction by its documented event `name`; use `await interaction.suggest(choices)` with the native choices array. The exact suggestion payload/name format is not described in the public docs, so test it against the live service.
+
+## Webhooks
+
+A posting webhook has a secret URL, separate from bot authentication:
+
+```python
+hook = matador.Webhook(os.environ["MATADOR_WEBHOOK_URL"])
+await hook.send("Build passed", name="CI", previews=False)
+```
+
+For a signed incoming application event, use the raw bytes before JSON parsing:
+
+```python
+if not matador.verify_signature(key, request.headers.get("matador-signature", ""), raw_body):
+    # Return an HTTP 401 or 403.
+    ...
+```
+
+The verifier checks a five-minute window, uses HMAC SHA-256 and constant-time comparison. Persist processed event IDs to prevent replay/duplicate handling; verification does not itself deduplicate or run an HTTP server. For command delivery via signed endpoints, the official docs say to return the interaction answer directly; return the native JSON body yourself.
+
+## OAuth2
+
+`OAuthClient` supplies the documented discovery, authorization URL, code exchange, profile, authorized-server and refresh requests. `pkce_pair()` creates a random verifier and S256 challenge. Save a random state and verifier in a secure session, validate state on callback, and store rotated refresh tokens securely. This SDK does not validate OpenID Connect ID token signatures/issuer/audience/nonce. Use an established OIDC library for authentication.
+
+## HTTP and limitations
+
+`await client.request("GET", "/api/v1/bot")` is the low-level escape hatch.
+It encodes JSON, maps API failures to `HTTPException` subclasses, and retries explicit 429 rejections using Retry-After or one second. It never automatically replays ambiguous failed writes after timeouts or 5xx. Server-side rate limits are documented as 1,000 bot requests per 20 seconds and 10 messages per channel per eight seconds; webhooks are limited to 30 posts per minute. No distributed/proactive rate limiter is included.
+
+The official page does not enumerate the full REST surface, gateway event set, full response schema, permission flags, or file upload encoding. The library deliberately avoids claiming support for undocumented moderation, role editing, message deletion by bot, voice, or undocumented gateway opcodes. Use the raw APIs for newly documented features. Live compatibility including model field names, suggestion events, OAuth response details and upload behavior remains to be verified before a stable release.

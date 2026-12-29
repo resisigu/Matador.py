@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "Matador.py"
+version = "0.1.0a1"
+description = "Asynchronous Python toolkit for building Matador.chat bots"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["aiohttp>=3.10,<4"]
+authors = [{name = "resisigu"}]
+keywords = ["matador", "matador.chat", "bot", "asyncio", "sdk"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Communications :: Chat",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/resisigu/Matador.py"
+Repository = "https://github.com/resisigu/Matador.py"
+Documentation = "https://github.com/resisigu/Matador.py/tree/main/docs"
+"Issue Tracker" = "https://github.com/resisigu/Matador.py/issues"
+"Matador API" = "https://matador.chat/developers/docs"
+
+[project.optional-dependencies]
+dev = ["build>=1", "twine>=5"]
+
+[tool.setuptools.packages.find]
+include = ["matador*"]
+exclude = ["tests*", "examples*"]
+
+[tool.setuptools.package-data]
+matador = ["py.typed"]

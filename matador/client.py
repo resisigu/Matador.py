@@ -1,0 +1,368 @@
+"""High-level asynchronous client and documented bot REST operations."""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import mimetypes
+import os
+from collections import defaultdict
+from collections.abc import Callable, Coroutine, Mapping
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+from .errors import InvalidData
+from .gateway import Gateway
+from .http import DEFAULT_URL, HTTPClient
+from .models import Channel, Interaction, Member, Message, Server, User
+from .ui import message_payload, serialize
+from .utils import snowflake
+
+log = logging.getLogger(__name__)
+
+
+def _event_name(name: str) -> str:
+    name = name.lower().removeprefix("on_")
+    return name
+
+
+def _objects(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [v for v in value if isinstance(v, dict) and "id" in v] if isinstance(value, list) else []
+
+
+class Client:
+    """Register async event handlers with @client.event or @client.listen()."""
+
+    def __init__(self, *, base_url: str | None = None, app_id: Any = None,
+                 shard_id: int = 0, shard_count: int = 1,
+                 session: aiohttp.ClientSession | None = None,
+                 timeout: float = 30, max_rate_retries: int = 5) -> None:
+        self.http = HTTPClient(base_url=base_url or os.getenv("MATADOR_URL") or DEFAULT_URL,
+                               session=session, timeout=timeout, max_rate_retries=max_rate_retries)
+        value = app_id if app_id is not None else os.getenv("MATADOR_APP_ID")
+        self.app_id = snowflake(value) if value else None
+        self.shard_id, self.shard_count = shard_id, shard_count
+        if shard_count < 1 or not 0 <= shard_id < shard_count:
+            raise ValueError("Expected 0 <= shard_id < shard_count")
+        self._gateway: Gateway | None = None
+        self._ready = asyncio.Event()
+        self._closed = False
+        self._running = False
+        self._events: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}
+        self._listeners: dict[str, list[Callable[..., Any]]] = defaultdict(list)
+        self._waiters: dict[str, list[tuple[asyncio.Future, Callable[..., bool]]]] = defaultdict(list)
+        self._tasks: set[asyncio.Task] = set()
+        self.user: User | None = None
+        self.profile: Any = None
+        self.ready_data: Any = None
+        self._channels: dict[str, Channel] = {}
+        self._servers: dict[str, Server] = {}
+
+    @classmethod
+    def from_env(cls, **kwargs: Any) -> Client:
+        return cls(**kwargs)
+
+    @property
+    def channels(self) -> list[Channel]:
+        return list(self._channels.values())
+
+    @property
+    def servers(self) -> list[Server]:
+        return list(self._servers.values())
+
+    def get_channel(self, channel_id: Any) -> Channel | None:
+        return self._channels.get(snowflake(channel_id))
+
+    def get_server(self, server_id: Any) -> Server | None:
+        return self._servers.get(snowflake(server_id))
+
+    def is_ready(self) -> bool:
+        return self._ready.is_set()
+
+    def is_closed(self) -> bool:
+        return self._closed
+
+    async def wait_until_ready(self) -> None:
+        await self._ready.wait()
+
+    def event(self, func: Callable[..., Coroutine[Any, Any, Any]]) -> Callable[..., Any]:
+        if not inspect.iscoroutinefunction(func):
+            raise TypeError("Events must be async functions")
+        self._events[_event_name(func.__name__)] = func
+        return func
+
+    def add_listener(self, func: Callable[..., Any], name: str | None = None) -> None:
+        if not inspect.iscoroutinefunction(func):
+            raise TypeError("Listeners must be async functions")
+        self._listeners[_event_name(name or func.__name__)].append(func)
+
+    def remove_listener(self, func: Callable[..., Any], name: str | None = None) -> None:
+        listeners = self._listeners[_event_name(name or func.__name__)]
+        if func in listeners:
+            listeners.remove(func)
+
+    def listen(self, name: str | None = None) -> Callable[..., Any]:
+        def register(func: Callable[..., Any]) -> Callable[..., Any]:
+            self.add_listener(func, name)
+            return func
+        return register
+
+    async def wait_for(self, event: str, *, check: Callable[..., bool] | None = None,
+                       timeout: float | None = None) -> Any:
+        key = _event_name(event)
+        future = asyncio.get_running_loop().create_future()
+        pair = (future, check or (lambda *args: True))
+        self._waiters[key].append(pair)
+        try:
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            if pair in self._waiters[key]:
+                self._waiters[key].remove(pair)
+
+    def _schedule(self, func: Callable[..., Any], name: str, args: tuple[Any, ...]) -> None:
+        async def runner() -> None:
+            try:
+                await func(*args)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                try:
+                    await self.on_error(name, exc)
+                except Exception:
+                    log.error("Error handler failed")
+        task = asyncio.create_task(runner(), name=f"matador:{name}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def on_error(self, event: str, error: Exception) -> None:
+        handler = self._events.get("error")
+        if handler is not None:
+            await handler(event, error)
+        else:
+            # Do not log exception messages or tracebacks that may contain interaction tokens.
+            log.error("Unhandled error in %s: %s", event, type(error).__name__)
+
+    def dispatch(self, event: str, *args: Any) -> None:
+        key = _event_name(event)
+        for future, check in list(self._waiters.get(key, [])):
+            if future.done():
+                continue
+            try:
+                result = check(*args)
+                if inspect.isawaitable(result):
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise TypeError("wait_for check must be synchronous")
+                if result:
+                    future.set_result(args[0] if len(args) == 1 else args)
+            except Exception as exc:
+                future.set_exception(exc)
+        handler = self._events.get(key) or getattr(self, f"on_{key}", None)
+        if handler is not None:
+            self._schedule(handler, key, args)
+        for listener in self._listeners.get(key, [])[:]:
+            self._schedule(listener, key, args)
+
+    def _read_identity(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        app = data.get("app") or data.get("application")
+        candidate = data.get("app_id") or (app.get("id") if isinstance(app, dict) else None)
+        if self.app_id is None and candidate is not None:
+            try:
+                self.app_id = snowflake(candidate)
+            except (TypeError, ValueError):
+                pass
+        user = data.get("user") or data.get("bot")
+        if not isinstance(user, dict) and "id" in data and ("name" in data or "username" in data):
+            user = data
+        if isinstance(user, dict) and "id" in user:
+            try:
+                model = User(self, user)
+                _ = model.id
+                self.user = model
+            except (TypeError, ValueError):
+                pass
+
+    async def _handle_gateway(self, kind: str, data: Any) -> None:
+        self.dispatch("raw_event", kind, data)
+        if kind == "READY":
+            self.ready_data = data
+            self._read_identity(data)
+            self._channels.clear()
+            self._servers.clear()
+            if isinstance(data, dict):
+                for info in _objects(data.get("servers")):
+                    try:
+                        server = Server(self, info)
+                        self._servers[server.id] = server
+                        for ch in _objects(info.get("channels")):
+                            channel = Channel(self, {"server_id": server.id, **ch})
+                            self._channels[channel.id] = channel
+                    except (ValueError, TypeError):
+                        continue
+                for info in _objects(data.get("channels")):
+                    try:
+                        channel = Channel(self, info)
+                        self._channels[channel.id] = channel
+                    except (ValueError, TypeError):
+                        continue
+            self._ready.set()
+            self.dispatch("ready")
+            return
+        if kind == "MESSAGE_CREATE" and isinstance(data, dict):
+            message = Message(self, data)
+            self.dispatch("message_create", message)
+            self.dispatch("message", message)
+            return
+        if kind == "INTERACTION" and isinstance(data, dict):
+            self.dispatch("interaction", Interaction(self, data))
+            return
+        # Future and undocumented event names remain available with their original payload.
+        self.dispatch(kind.lower(), data)
+
+    async def login(self, token: str | None = None) -> Any:
+        token = token or os.getenv("MATADOR_TOKEN")
+        if not token:
+            raise ValueError("Pass a bot token or set MATADOR_TOKEN")
+        self.http.set_token(token)
+        self.profile = await self.http.request("GET", "/api/v1/bot")
+        self._read_identity(self.profile)
+        return self.profile
+
+    async def setup_hook(self) -> None:
+        """Override to perform async setup after login, before the gateway connects."""
+
+    async def connect(self, *, reconnect: bool = True) -> None:
+        if self._gateway is not None:
+            raise RuntimeError("Client is already connected")
+        self.http.auth_headers()
+        self._gateway = Gateway(self.http, self._handle_gateway, shard_id=self.shard_id,
+                                shard_count=self.shard_count, on_disconnect=self._ready.clear)
+        try:
+            await self._gateway.run(reconnect=reconnect)
+        finally:
+            self._gateway = None
+            self._ready.clear()
+
+    async def start(self, token: str | None = None, *, reconnect: bool = True) -> None:
+        if self._running or self._closed:
+            raise RuntimeError("Use a new Client or run only once")
+        self._running = True
+        try:
+            await self.login(token)
+            await self.setup_hook()
+            if not self._closed:
+                await self.connect(reconnect=reconnect)
+        finally:
+            await self.close()
+            self._running = False
+
+    def run(self, token: str | None = None, *, reconnect: bool = True) -> None:
+        """Blocking entry point. Use await start() from an existing event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("Use await client.start() inside an event loop")
+        try:
+            asyncio.run(self.start(token, reconnect=reconnect))
+        except KeyboardInterrupt:
+            pass
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._ready.clear()
+        if self._gateway is not None:
+            await self._gateway.close()
+        for waiters in self._waiters.values():
+            for future, _ in waiters:
+                if not future.done():
+                    future.cancel()
+        tasks = [t for t in self._tasks if t is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await self.http.close()
+
+    async def __aenter__(self) -> Client:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.close()
+
+    async def request(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Use the low-level REST API for additional documented endpoints."""
+        return await self.http.request(method, path, **kwargs)
+
+    def _model(self, cls: type, data: Any, defaults: dict[str, Any] | None = None) -> Any:
+        if not isinstance(data, Mapping):
+            raise InvalidData(f"Expected a JSON object for {cls.__name__}; use request() for raw responses")
+        return cls(self, {**(defaults or {}), **data})
+
+    async def send_message(self, channel: Any, content: str | None = None, **kwargs: Any) -> Message:
+        channel_id = snowflake(channel)
+        data = await self.request("POST", f"/api/v1/channels/{channel_id}/messages",
+                                  json=message_payload(content, **kwargs))
+        return self._model(Message, data, {"channel_id": channel_id})
+
+    async def fetch_message(self, channel: Any, message: Any) -> Message:
+        channel_id, message_id = snowflake(channel), snowflake(message)
+        data = await self.request("GET", f"/api/v1/channels/{channel_id}/messages/{message_id}")
+        return self._model(Message, data, {"channel_id": channel_id, "id": message_id})
+
+    async def edit_message(self, channel: Any, message: Any, content: str | None = None, **kwargs: Any) -> Message:
+        channel_id, message_id = snowflake(channel), snowflake(message)
+        data = await self.request("PATCH", f"/api/v1/channels/{channel_id}/messages/{message_id}",
+                                  json=message_payload(content, **kwargs))
+        if data is None:
+            return await self.fetch_message(channel_id, message_id)
+        return self._model(Message, data, {"channel_id": channel_id, "id": message_id})
+
+    async def upload_file(self, channel: Any, path: str | Path, *, name: str | None = None,
+                          content_type: str | None = None) -> Any:
+        """Experimental raw-body upload; docs do not specify the encoding or response schema."""
+        path = Path(path)
+        data = await asyncio.to_thread(path.read_bytes)
+        return await self.request("POST", f"/api/v1/channels/{snowflake(channel)}/files",
+                                  params={"name": name or path.name}, data=data,
+                                  headers={"Content-Type": content_type or mimetypes.guess_type(path.name)[0]
+                                           or "application/octet-stream"})
+
+    async def create_channel(self, server: Any, name: str, *, kind: str = "text",
+                             topic: str | None = None, parent_id: Any = None,
+                             overwrites: list[Any] | None = None) -> Channel:
+        server_id = snowflake(server)
+        payload = {"name": name, "kind": kind}
+        if topic is not None:
+            payload["topic"] = topic
+        if parent_id is not None:
+            payload["parent_id"] = snowflake(parent_id)
+        if overwrites is not None:
+            payload["overwrites"] = serialize(overwrites)
+        data = await self.request("POST", f"/api/v1/servers/{server_id}/channels", json=payload)
+        channel = self._model(Channel, data, {"server_id": server_id})
+        self._channels[channel.id] = channel
+        return channel
+
+    async def fetch_member(self, server: Any, person: Any) -> Member:
+        server_id, person_id = snowflake(server), snowflake(person)
+        data = await self.request("GET", f"/api/v1/servers/{server_id}/members/{person_id}")
+        return self._model(Member, data, {"id": person_id})
+
+    async def replace_commands(self, commands: list[Any], *, server_id: Any = None,
+                               app_id: Any = None) -> Any:
+        app_id = app_id if app_id is not None else self.app_id
+        if app_id is None:
+            raise ValueError("Set MATADOR_APP_ID or pass app_id= to register commands")
+        params = {"server": snowflake(server_id)} if server_id is not None else None
+        return await self.request("PUT", f"/api/v1/apps/{snowflake(app_id)}/commands",
+                                  params=params, json=serialize(commands))
