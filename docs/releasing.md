@@ -15,8 +15,11 @@ The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), w
 python -m pip install -e ".[dev]"
 python -m unittest discover -s tests -v
 python -m build
+python tests/check_distribution.py dist
 python -m twine check dist/*
 ```
+
+The tests directory is kept in GitHub for CI and is excluded from both the wheel and source distribution. CI and the publish workflow inspect the built archives before publication.
 
 ## Trusted Publishing (recommended)
 
