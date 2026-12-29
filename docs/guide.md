@@ -60,6 +60,8 @@ Message sends and edits return a Message when the response contains a message ob
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
+Category creation and editing have no dedicated helper. `create_channel` accepts `kind` and `parent_id`, but category kinds and live behavior are not confirmed.
+
 ## Commands
 
 ### Prefix commands
