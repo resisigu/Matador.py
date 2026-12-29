@@ -1,13 +1,13 @@
 # Publishing Matador.py
 
-The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), while the Python import is `matador`. As of 2026-12-29 the PyPI JSON endpoint returned 404 for matador-py; this does not reserve the name or guarantee acceptance.
+The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), while the Python import is `matador`. Version 0.1.0a2 has already been published. Check PyPI for the latest release.
 
 ## Pre-release checklist
 
 - [ ] Verify the existing MIT license and package metadata.
 - [ ] Test against an actual invited bot in a private test server using the [manual test bot](https://github.com/resisigu/Matador.py/tree/main/tests) (message, command sync, interactions, reconnect, model shapes).
 - [ ] Verify the experimental file upload encoding and other incomplete response schemas.
-- [ ] Set the version in pyproject.toml and matador/__init__.py consistently.
+- [ ] Set a new, unused version in pyproject.toml, matador/__init__.py and the README consistently. PyPI does not allow replacing an existing distribution filename.
 - [ ] Run the test suite and build/check the distributions.
 - [ ] Decide whether to make this currently private GitHub repository public. PyPI distribution visibility is independent.
 
@@ -37,4 +37,4 @@ python -m pip install --pre Matador.py
 python -c "import matador; print(matador.__version__)"
 ```
 
-The existing repository MIT license is preserved. No PyPI upload has been performed.
+The existing repository MIT license is preserved. For every new release, build and publish a new version; do not rerun a successful release using the same version.
