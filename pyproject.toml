@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "Matador.py"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Asynchronous Python toolkit for building Matador.chat bots"
 readme = "README.md"
 license = "MIT"
