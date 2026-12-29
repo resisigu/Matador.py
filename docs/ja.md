@@ -2,6 +2,12 @@
 
 Matador.chat向けの非公式Python SDKです。discord.pyに慣れた開発者が使いやすいよう、イベントデコレーターやBotクラスを備えています。
 
+## 実際のBotでテストする
+
+トークン不要の自動テストとは別に、GitHub内の [手動テストBot](https://github.com/resisigu/Matador.py/tree/main/tests) を用意しています。
+`tests/live_bot.py` を `tests/live_bot.local.py` にコピーし、先頭の `TOKEN` にトークンを設定して起動できます。
+ローカルのコピーはGit管理対象外です。スラッシュコマンドを試す場合はテスト用サーバーIDとアプリIDも設定してください。
+
 ## 起動
 
 1. MatadorのDeveloper Portalでアプリを作成。

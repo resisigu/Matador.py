@@ -11,3 +11,6 @@ dist/
 .pytest_cache/
 .idea/
 .vscode/
+
+# Local live bot credentials
+tests/live_bot.local.py
