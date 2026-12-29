@@ -16,8 +16,9 @@ import aiohttp
 
 from .errors import InvalidData
 from .gateway import Gateway
-from .http import DEFAULT_URL, HTTPClient
-from .models import Channel, Interaction, Member, Message, Server, User
+from .http import DEFAULT_URL, HTTPClient, segment
+from .models import Channel, ChannelKind, Interaction, Member, Message, Role, Server, User
+from .permissions import PermissionOverwrite
 from .ui import message_payload, serialize
 from .utils import snowflake
 
@@ -424,14 +425,117 @@ class Client:
         if overwrites is not None:
             payload["overwrites"] = serialize(overwrites)
         data = await self.request("POST", f"/api/v1/servers/{server_id}/channels", json=payload)
-        channel = self._model(Channel, data, {"server_id": server_id})
+        channel = self._created_resource(Channel, data, {"server_id": server_id, **payload})
         self._channels[channel.id] = channel
         return channel
+
+    def _created_resource(self, cls: type, data: Any, defaults: dict[str, Any]) -> Any:
+        # Community implementations accept either a bare ID or an object.
+        if isinstance(data, (str, int)) and not isinstance(data, bool):
+            data = {"id": data}
+        result = self._model(cls, data, defaults)
+        try:
+            _ = result.id
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidData("Missing or invalid created resource ID") from exc
+        if "server_id" in defaults and result.server_id != defaults["server_id"]:
+            raise InvalidData("Created resource has an unexpected server ID")
+        return result
+
+    # Experimental Bot API helpers. Routes and wire values are based on
+    # Torero 1.3.0's community contracts; verify against a live test bot.
+    async def create_category(self, server: Any, name: str, *,
+                              overwrites: list[Any] | None = None) -> Channel:
+        return await self.create_channel(server, name, kind=ChannelKind.category.value,
+                                         overwrites=overwrites)
+
+    async def set_channel_topic(self, channel: Any, topic: str) -> None:
+        channel_id = snowflake(channel)
+        await self.request("PATCH", f"/api/v1/channels/{channel_id}", json={"topic": topic})
+        cached = self.get_channel(channel_id)
+        if cached is not None:
+            cached.raw["topic"] = topic
+
+    async def delete_channel(self, channel: Any) -> None:
+        channel_id = snowflake(channel)
+        await self.request("DELETE", f"/api/v1/channels/{channel_id}")
+        self._channels.pop(channel_id, None)
+
+    async def set_channel_overwrite(self, channel: Any, overwrite: PermissionOverwrite) -> None:
+        data = overwrite.to_dict()
+        await self.request("PUT", f"/api/v1/channels/{snowflake(channel)}/overwrites/{data['target']}",
+                           json=data)
+
+    async def delete_channel_overwrite(self, channel: Any, target: Any) -> None:
+        await self.request("DELETE", f"/api/v1/channels/{snowflake(channel)}/overwrites/{snowflake(target)}")
+
+    def _message_list(self, data: Any, channel_id: str) -> list[Message]:
+        if not isinstance(data, list):
+            raise InvalidData("Expected a list of messages")
+        return [self._message_receipt(item, channel_id) for item in data]
+
+    async def fetch_messages(self, channel: Any, *, before: Any = None,
+                             after: Any = None, around: Any = None) -> list[Message]:
+        """Fetch one history page; optionally choose exactly one cursor."""
+        channel_id = snowflake(channel)
+        params = {k: snowflake(v) for k, v in
+                  (("before", before), ("after", after), ("around", around)) if v is not None}
+        if len(params) > 1:
+            raise ValueError("Use at most one pagination cursor")
+        data = await self.request("GET", f"/api/v1/channels/{channel_id}/messages", params=params)
+        return self._message_list(data, channel_id)
+
+    async def fetch_pins(self, channel: Any) -> list[Message]:
+        channel_id = snowflake(channel)
+        return self._message_list(await self.request("GET", f"/api/v1/channels/{channel_id}/pins"),
+                                  channel_id)
+
+    async def delete_message(self, channel: Any, message: Any) -> None:
+        await self.request("DELETE", f"/api/v1/channels/{snowflake(channel)}/messages/{snowflake(message)}")
+
+    async def set_message_pin(self, channel: Any, message: Any, *, pinned: bool = True) -> None:
+        await self.request("PUT" if pinned else "DELETE",
+                           f"/api/v1/channels/{snowflake(channel)}/pins/{snowflake(message)}")
+
+    async def set_reaction(self, channel: Any, message: Any, emoji: str, *, added: bool = True) -> None:
+        if not isinstance(emoji, str) or not emoji or emoji in (".", "..") or any(
+                c.isspace() or not c.isprintable() for c in emoji if c not in ("\u200d", "\ufe0f")):
+            raise ValueError("Expected an emoji or reaction identifier")
+        await self.request("PUT" if added else "DELETE",
+                           f"/api/v1/channels/{snowflake(channel)}/messages/{snowflake(message)}/reactions/{segment(emoji)}")
+
+    async def trigger_typing(self, channel: Any) -> None:
+        await self.request("POST", f"/api/v1/channels/{snowflake(channel)}/typing")
+
+    async def create_role(self, server: Any, name: str, *, permissions: int | str = 0) -> Role:
+        server_id = snowflake(server)
+        mask = snowflake(permissions)
+        data = await self.request("POST", f"/api/v1/servers/{server_id}/roles",
+                                  json={"name": name, "permissions": mask})
+        return self._created_resource(Role, data, {"server_id": server_id, "name": name, "permissions": mask})
+
+    async def rename_role(self, server: Any, role: Any, name: str) -> None:
+        await self.request("PATCH", f"/api/v1/servers/{snowflake(server)}/roles/{snowflake(role)}",
+                           json={"name": name})
+
+    async def delete_role(self, server: Any, role: Any) -> None:
+        await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/roles/{snowflake(role)}")
+
+    async def set_member_role(self, server: Any, person: Any, role: Any, *, added: bool = True) -> None:
+        await self.request("PUT" if added else "DELETE",
+                           f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}/roles/{snowflake(role)}")
+
+    async def kick_member(self, server: Any, person: Any) -> None:
+        await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}")
+
+    async def set_member_ban(self, server: Any, person: Any, *, banned: bool = True) -> None:
+        await self.request("PUT" if banned else "DELETE",
+                           f"/api/v1/servers/{snowflake(server)}/bans/{snowflake(person)}")
 
     async def fetch_member(self, server: Any, person: Any) -> Member:
         server_id, person_id = snowflake(server), snowflake(person)
         data = await self.request("GET", f"/api/v1/servers/{server_id}/members/{person_id}")
-        return self._model(Member, data, {"id": person_id})
+        return self._model(Member, data, {"id": person_id, "server_id": server_id})
 
     async def replace_commands(self, commands: list[Any], *, server_id: Any = None,
                                app_id: Any = None) -> Any:

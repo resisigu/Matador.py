@@ -4,7 +4,7 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.1.0a3 — alpha. Protocol fixtures and local mock-server tests are included.
+**Status:** 0.1.0a4 — development alpha. Protocol fixtures and local mock-server tests are included. The latest published release may differ; check PyPI.
 Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
@@ -89,7 +89,13 @@ If no message event appears, check the bot's channel visibility first. Message c
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
 
-Channel category creation/editing has no dedicated helper in this release. `create_channel` accepts a `kind` and `parent_id`, but available category kinds and live behavior need confirmation. File uploads are experimental. Successful message sends or edits can return `None` if the server returns an empty response.
+The 0.1.0a4 development release adds experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
+
+| Experimental APIs | Helpers |
+| --- | --- |
+| Channels and categories | `create_category`, `create_text_channel`, `create_voice_channel`, `ChannelKind`, topic, deletion and overwrites |
+| Messages | One-page history, pins, reactions, typing and deletion |
+| Roles and moderation | Create, rename, delete and assign roles; kick, ban and unban |
 
 ### Cards and buttons
 

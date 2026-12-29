@@ -128,7 +128,23 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
             if path.endswith("/commands"):
                 return web.json_response([])
             if path.endswith("/channels"):
+                if body.get("kind") == "category":
+                    return web.json_response("12")
                 return web.json_response({"id": "13", "name": body["name"]})
+            if path == "/api/v1/servers/2/roles" and request.method == "POST":
+                return web.json_response("71")
+            if request.method in ("PUT", "DELETE") and (
+                "/roles/" in path or "/bans/" in path or "/overwrites/" in path
+                or "/reactions/" in path or "/pins/" in path or "/messages/" in path
+                or "/members/" in path or path == "/api/v1/channels/13"
+            ):
+                return web.Response(status=204)
+            if request.method == "PATCH" and ("/roles/" in path or path == "/api/v1/channels/13"):
+                return web.Response(status=204)
+            if path == "/api/v1/channels/13/typing" and request.method == "POST":
+                return web.Response(status=204)
+            if path in ("/api/v1/channels/13/messages", "/api/v1/channels/13/pins") and request.method == "GET":
+                return web.json_response([{"id": "22", "channel_id": "13", "content": "hello"}])
             if "/members/" in path:
                 return web.json_response({"user": {"id": "5", "name": "Tester"}, "roles": ["7"]})
             if path.endswith("/files"):
@@ -409,3 +425,67 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, output)
         finally:
             await bot.close()
+
+    async def test_experimental_channel_and_message_apis(self):
+        await self.client.login("test-token")
+        server = matador.Server(self.client, {"id": "2"})
+        parent = await server.create_category("tests")
+        self.assertEqual(parent.kind, "category")
+        self.assertEqual(parent.id, "12")
+        self.assertEqual(self.calls[-1][3], {"name": "tests", "kind": "category"})
+        self.assertEqual(server.categories, [parent])
+        child = await server.create_text_channel("child", category=parent)
+        self.assertEqual(child.parent_id, parent.id)
+        self.assertIs(child.category, parent)
+        self.assertEqual(self.calls[-1][3], {"name": "child", "parent_id": "12", "kind": "text"})
+        await child.set_topic("test")
+        self.assertEqual(self.calls[-1][:2], ("PATCH", "/api/v1/channels/13"))
+        await child.set_overwrite(matador.PermissionOverwrite(2, allow=4))
+        self.assertEqual(self.calls[-1][3], {"target": "2", "member": False, "allow": "4", "deny": "0"})
+        await child.delete_overwrite(2)
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/channels/13/overwrites/2"))
+        page = await child.history(before=30)
+        self.assertEqual(self.calls[-1][4], {"before": "30"})
+        self.assertEqual(page[0].content, "hello")
+        with self.assertRaises(ValueError):
+            await child.history(before=30, after=20)
+        await child.trigger_typing()
+        self.assertEqual(self.calls[-1][:2], ("POST", "/api/v1/channels/13/typing"))
+        message = page[0]
+        await message.pin()
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/channels/13/pins/22"))
+        self.assertEqual((await child.pins())[0].id, "22")
+        await message.unpin()
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/channels/13/pins/22"))
+        await message.add_reaction("👍")
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/channels/13/messages/22/reactions/👍"))
+        await message.remove_reaction("👍")
+        self.assertEqual(self.calls[-1][0], "DELETE")
+        with self.assertRaises(ValueError):
+            await message.add_reaction("..")
+        await message.delete()
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/channels/13/messages/22"))
+        await child.delete()
+        self.assertIsNone(self.client.get_channel("13"))
+
+    async def test_experimental_role_and_moderation_apis(self):
+        await self.client.login("test-token")
+        server = matador.Server(self.client, {"id": "2"})
+        role = await server.create_role("Test", permissions=2**64-1)
+        self.assertEqual(role.id, "71")
+        self.assertEqual(role.server_id, "2")
+        self.assertEqual(self.calls[-1][3], {"name": "Test", "permissions": str(2**64-1)})
+        await server.add_role(5, role)
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/servers/2/members/5/roles/71"))
+        await server.remove_role(5, role)
+        self.assertEqual(self.calls[-1][0], "DELETE")
+        await server.rename_role(role, "Renamed")
+        self.assertEqual(self.calls[-1][3], {"name": "Renamed"})
+        await server.kick(5)
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/members/5"))
+        await server.ban(5)
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/servers/2/bans/5"))
+        await server.unban(5)
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/bans/5"))
+        await server.delete_role(role)
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/roles/71"))

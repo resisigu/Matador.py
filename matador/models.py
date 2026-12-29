@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping, TYPE_CHECKING
 
@@ -11,6 +12,7 @@ from .utils import channel_mention, mention, role_mention, snowflake
 
 if TYPE_CHECKING:
     from .client import Client
+    from .permissions import PermissionOverwrite
 
 
 class Model:
@@ -70,7 +72,22 @@ class Member(User):
         return list(self.raw.get("roles") or [])
 
 
+class ChannelKind(str, Enum):
+    """Experimental channel kinds reported by the community Bot SDK."""
+    text = "text"
+    voice = "voice"
+    category = "category"
+    announcement = "announcement"
+    forum = "forum"
+    stage = "stage"
+
+
 class Role(Model):
+    @property
+    def server_id(self) -> str | None:
+        value = self.raw.get("server_id")
+        return snowflake(value) if value is not None else None
+
     @property
     def name(self) -> str:
         return str(self.raw.get("name") or "")
@@ -94,6 +111,40 @@ class Channel(Model):
     def mention(self) -> str:
         return channel_mention(self.id)
 
+    @property
+    def kind(self) -> str | None:
+        return self.raw.get("kind")
+
+    @property
+    def parent_id(self) -> str | None:
+        value = self.raw.get("parent_id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def category(self) -> Channel | None:
+        return self._client.get_channel(self.parent_id) if self.parent_id is not None else None
+
+    async def history(self, **kwargs: Any) -> list[Message]:
+        return await self._client.fetch_messages(self.id, **kwargs)
+
+    async def pins(self) -> list[Message]:
+        return await self._client.fetch_pins(self.id)
+
+    async def trigger_typing(self) -> None:
+        await self._client.trigger_typing(self.id)
+
+    async def set_topic(self, topic: str) -> None:
+        await self._client.set_channel_topic(self.id, topic)
+
+    async def delete(self) -> None:
+        await self._client.delete_channel(self.id)
+
+    async def set_overwrite(self, overwrite: PermissionOverwrite) -> None:
+        await self._client.set_channel_overwrite(self.id, overwrite)
+
+    async def delete_overwrite(self, target: Any) -> None:
+        await self._client.delete_channel_overwrite(self.id, target)
+
     async def send(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self._client.send_message(self.id, content, **kwargs)
 
@@ -115,6 +166,47 @@ class Server(Model):
 
     async def create_channel(self, name: str, **kwargs: Any) -> Channel:
         return await self._client.create_channel(self.id, name, **kwargs)
+
+    @property
+    def categories(self) -> list[Channel]:
+        return [channel for channel in self.channels if channel.kind == ChannelKind.category]
+
+    async def create_category(self, name: str, **kwargs: Any) -> Channel:
+        return await self._client.create_category(self.id, name, **kwargs)
+
+    async def create_text_channel(self, name: str, *, category: Any = None, **kwargs: Any) -> Channel:
+        if category is not None:
+            kwargs["parent_id"] = snowflake(category)
+        return await self.create_channel(name, kind=ChannelKind.text.value, **kwargs)
+
+    async def create_voice_channel(self, name: str, *, category: Any = None, **kwargs: Any) -> Channel:
+        if category is not None:
+            kwargs["parent_id"] = snowflake(category)
+        return await self.create_channel(name, kind=ChannelKind.voice.value, **kwargs)
+
+    async def create_role(self, name: str, *, permissions: int | str = 0) -> Role:
+        return await self._client.create_role(self.id, name, permissions=permissions)
+
+    async def rename_role(self, role: Any, name: str) -> None:
+        await self._client.rename_role(self.id, role, name)
+
+    async def delete_role(self, role: Any) -> None:
+        await self._client.delete_role(self.id, role)
+
+    async def add_role(self, person: Any, role: Any) -> None:
+        await self._client.set_member_role(self.id, person, role)
+
+    async def remove_role(self, person: Any, role: Any) -> None:
+        await self._client.set_member_role(self.id, person, role, added=False)
+
+    async def kick(self, person: Any) -> None:
+        await self._client.kick_member(self.id, person)
+
+    async def ban(self, person: Any) -> None:
+        await self._client.set_member_ban(self.id, person)
+
+    async def unban(self, person: Any) -> None:
+        await self._client.set_member_ban(self.id, person, banned=False)
 
     async def fetch_member(self, person: Any) -> Member:
         return await self._client.fetch_member(self.id, person)
@@ -168,6 +260,21 @@ class Message(Model):
 
     async def reply(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.channel.send(content, reply_to=self.id, **kwargs)
+
+    async def delete(self) -> None:
+        await self._client.delete_message(self.channel_id, self.id)
+
+    async def pin(self) -> None:
+        await self._client.set_message_pin(self.channel_id, self.id)
+
+    async def unpin(self) -> None:
+        await self._client.set_message_pin(self.channel_id, self.id, pinned=False)
+
+    async def add_reaction(self, emoji: str) -> None:
+        await self._client.set_reaction(self.channel_id, self.id, emoji)
+
+    async def remove_reaction(self, emoji: str) -> None:
+        await self._client.set_reaction(self.channel_id, self.id, emoji, added=False)
 
     async def edit(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self._client.edit_message(self.channel_id, self.id, content, **kwargs)

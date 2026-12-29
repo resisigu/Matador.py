@@ -5,17 +5,17 @@ from .errors import (
     Forbidden, GatewayError, HTTPException, InteractionResponded, InvalidData,
     MatadorException, NotFound, RateLimited, ServerError,
 )
-from .models import Channel, Interaction, Member, Message, Model, Role, Server, User
+from .models import Channel, ChannelKind, Interaction, Member, Message, Model, Role, Server, User
 from .oauth import OAuthClient, pkce_pair
 from .permissions import PermissionOverwrite
 from .ui import Button, Card, Choice, Form, FormField, Menu
 from .webhook import Webhook, verify_signature
 from . import utils
 
-__version__ = "0.1.0a3"
+__version__ = "0.1.0a4"
 
 __all__ = [
-    "Client", "Channel", "Interaction", "Member", "Message", "Model", "Role", "Server",
+    "Client", "Channel", "ChannelKind", "Interaction", "Member", "Message", "Model", "Role", "Server",
     "User", "Card", "Button", "Choice", "Form", "FormField", "Menu", "PermissionOverwrite",
     "Webhook", "verify_signature", "OAuthClient", "pkce_pair", "utils",
     "MatadorException", "HTTPException", "AuthenticationError", "Forbidden", "NotFound",

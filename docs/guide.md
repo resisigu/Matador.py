@@ -60,7 +60,27 @@ Message sends and edits return a Message when the response contains a message ob
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
-Category creation and editing have no dedicated helper. `create_channel` accepts `kind` and `parent_id`, but category kinds and live behavior are not confirmed.
+## Experimental community API helpers (0.1.0a4)
+
+These routes and wire values are informed by the independent [Torero 1.3.0 SDK](https://docs.rs/torero/1.3.0/torero/). Category creation and nesting were observed in Matador's web UI; the new Python helpers have been checked against a mock server, **not a live Bot token**. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
+
+```python
+server = bot.get_server("123")
+if server is not None:
+    category = await server.create_category("Support")
+    channel = await server.create_text_channel("tickets", category=category)
+    await channel.set_topic("Support tickets")
+    role = await server.create_role("Support", permissions=0)
+    await server.add_role("456", role)
+```
+
+- `ChannelKind`: text, voice, category, announcement, forum, stage. Use `create_channel(name, kind=matador.ChannelKind.forum)` on a Server for other kinds. Category IDs can be used as `parent_id`. `channel.category` and `server.categories` rely on the local cache.
+- Channel operations: `set_topic(topic)`, `delete()`, `set_overwrite(PermissionOverwrite(...))`, `delete_overwrite(target)`. Category rename and reorder are not implemented.
+- Role operations: `server.create_role(name, permissions=0)`, `rename_role(role, name)`, `delete_role(role)`, `add_role(person, role)`, `remove_role(person, role)`. Permission masks are Matador's unsigned 64-bit values.
+- Moderation: `server.kick(person)`, `ban(person)`, `unban(person)`. These are explicit actions, not automatic moderation.
+- Message operations: `channel.history(before=...)` (one page; alternatively `after` or `around`), `channel.pins()`, `channel.trigger_typing()`, `message.pin()`, `unpin()`, `add_reaction(emoji)`, `remove_reaction(emoji)`, `delete()`.
+
+All requests use the existing Bot authorization transport; 403/404 errors are returned to the caller. The server remains the authority for access and feature availability.
 
 ## Commands
 
@@ -159,4 +179,4 @@ The verifier checks a five-minute window, uses HMAC SHA-256 and constant-time co
 `await client.request("GET", "/api/v1/bot")` is the low-level escape hatch.
 It encodes JSON, maps API failures to `HTTPException` subclasses, and retries explicit 429 rejections using Retry-After or one second. It never automatically replays ambiguous failed writes after timeouts or 5xx. Server-side rate limits are documented as 1,000 bot requests per 20 seconds and 10 messages per channel per eight seconds; webhooks are limited to 30 posts per minute. No distributed/proactive rate limiter is included.
 
-The official page does not enumerate the full REST surface, gateway event set, full response schema, permission flags, or file upload encoding. The library deliberately avoids claiming support for undocumented moderation, role editing, message deletion by bot, voice, or undocumented gateway opcodes. Use the raw APIs for newly documented features. Live compatibility including model field names, suggestion events, OAuth response details and upload behavior remains to be verified before a stable release.
+The official page does not enumerate the full REST surface, gateway event set, full response schema, permission flags, or file upload encoding. The experimental helpers above are not official API guarantees. Voice streaming and undocumented gateway opcodes remain unsupported. Use the raw APIs for newly documented features. Live compatibility including model field names, suggestion events, OAuth response details and upload behavior remains to be verified before a stable release.
