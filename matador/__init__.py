@@ -12,7 +12,7 @@ from .ui import Button, Card, Choice, Form, FormField, Menu
 from .webhook import Webhook, verify_signature
 from . import utils
 
-__version__ = "0.1.0a1"
+__version__ = "0.1.0a2"
 
 __all__ = [
     "Client", "Channel", "Interaction", "Member", "Message", "Model", "Role", "Server",

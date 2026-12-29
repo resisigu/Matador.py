@@ -25,49 +25,20 @@ bot = commands.Bot(
     app_id=APP_ID or None,
     command_server=TEST_SERVER_ID or None,
     auto_sync=bool(APP_ID and TEST_SERVER_ID),
+    debug=True,
 )
 
 
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user}")
+    print(f"SDK version: {matador.__version__}; source: {matador.__file__}", flush=True)
     print(f"Cached servers: {len(bot.servers)}")
     print(f"Try {PREFIX}ping, {PREFIX}add 2 3, {PREFIX}echo hello, {PREFIX}card")
     if bot.auto_sync:
         print("Slash commands registered in the test server: /sdk_ping, /sdk_poll, /sdk_wait")
     else:
         print("Slash command sync disabled. Set APP_ID and TEST_SERVER_ID to test it.")
-
-
-@bot.listen("raw_event")
-async def debug_raw_event(event_type: str, data):
-    normalized = event_type.upper().replace(".", "_")
-    if "MESSAGE" in normalized:
-        if isinstance(data, dict):
-            content = data.get("content")
-            nested = data.get("message")
-            if content is None and isinstance(nested, dict):
-                content = nested.get("content")
-            author = data.get("author")
-            print(
-                f"[RAW MESSAGE EVENT] type={event_type!r} "
-                f"keys={sorted(data.keys())} "
-                f"content={content!r} "
-                f"author_id={author.get('id') if isinstance(author, dict) else None}"
-            )
-        else:
-            print(f"[RAW MESSAGE EVENT] type={event_type!r} payload_type={type(data).__name__}")
-
-
-@bot.listen("message")
-async def debug_message(message: matador.Message):
-    author = message.author
-    print(
-        f"[MESSAGE] channel={message.channel_id} "
-        f"author={author.name if author else 'unknown'} "
-        f"bot={author.bot if author else 'unknown'} "
-        f"content={message.content!r}"
-    )
 
 
 @bot.command()

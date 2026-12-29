@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, get_args, get_type_hints
 
 from ...client import Client
-from ...errors import BadArgument, CheckFailure, CommandError
+from ...errors import BadArgument, CheckFailure, CommandError, HTTPException
 from ...models import Channel, Interaction, Message, Role, User
 from ...ui import present
 from ...utils import snowflake
@@ -65,10 +65,10 @@ class Context:
     def server(self) -> Any:
         return self.message.server
 
-    async def send(self, content: str | None = None, **kwargs: Any) -> Message:
+    async def send(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.channel.send(content, **kwargs)
 
-    async def reply(self, content: str | None = None, **kwargs: Any) -> Message:
+    async def reply(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.message.reply(content, **kwargs)
 
 
@@ -274,10 +274,8 @@ class Bot(Client):
             await self.sync_commands()
 
     async def process_commands(self, message: Message) -> None:
-        author = message.author
-        if author is None or author.bot or (self.user is not None and author.id == self.user.id):
-            return
         if not message.content.startswith(self.command_prefix):
+            self._debug("prefix ignored: no matching prefix or message text unavailable")
             return
         text = message.content[len(self.command_prefix):].lstrip()
         if not text:
@@ -287,8 +285,30 @@ class Bot(Client):
         name, arguments = parts[0], parts[1] if len(parts) == 2 else ""
         command = self.commands.get(name)
         if command is None:
+            self._debug("prefix ignored: no registered command")
+            return
+        author = message.author
+        if author is None:
+            # Some message events omit author details. Resolve only a known
+            # matching command via the documented single-message endpoint.
+            # Do not fetch redacted text to circumvent Message content settings.
+            self._debug("prefix: missing author; looking up message")
+            try:
+                fetched = await self.fetch_message(message.channel_id, message.id)
+            except Exception as exc:
+                await self.on_error("prefix_author_lookup", exc)
+                return
+            author = fetched.author
+            if author is not None:
+                message = Message(self, {**fetched.raw, **message.raw, "author": author.raw})
+        if author is None:
+            self._debug("prefix ignored: author identity unavailable after lookup")
+            return
+        if author.bot or (self.user is not None and author.id == self.user.id):
+            self._debug("prefix ignored: bot or self message")
             return
         ctx = Context(self, message, command)
+        self._debug(f"prefix dispatch: {command.name}")
         try:
             await _checks(command.callback, ctx)
             try:
@@ -317,7 +337,10 @@ class Bot(Client):
             if tokens:
                 raise BadArgument("Too many arguments")
             await command.callback(ctx, *args, **kwargs)
+            self._debug(f"prefix completed: {command.name}")
         except Exception as exc:
+            detail = f"HTTP {exc.status}" if isinstance(exc, HTTPException) else type(exc).__name__
+            self._debug(f"prefix failed: {detail}")
             self.dispatch("command_error", ctx, exc)
 
     async def on_command_error(self, ctx: Context, error: Exception) -> None:

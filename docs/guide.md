@@ -8,7 +8,7 @@ This is an independent SDK based on the public [Matador documentation](https://m
 client = matador.Client(base_url="https://matador.chat", app_id="123")
 ```
 
-Arguments: `base_url` defaults to `MATADOR_URL` or the public origin; `app_id` defaults to `MATADOR_APP_ID`; `shard_id=0`, `shard_count=1`; `timeout=30` seconds, `max_rate_retries=5`, and an optional preexisting aiohttp session (the caller owns it).
+Arguments: `base_url` defaults to `MATADOR_URL` or the public origin; `app_id` defaults to `MATADOR_APP_ID`; `shard_id=0`, `shard_count=1`; `timeout=30` seconds, `max_rate_retries=5`, and an optional preexisting aiohttp session (the caller owns it). Use `debug=True` or `MATADOR_DEBUG=1` for structural gateway/command diagnostics.
 An HTTP URL is permitted only for local development. Do not send real credentials to an untrusted alternate origin.
 
 `await client.login(token)` authenticates and returns the raw response from `GET /api/v1/bot`.
@@ -21,7 +21,7 @@ Use a new client after closing; `await client.close()` cancels active handlers a
 | Handler | Arguments |
 |---|---|
 | `on_ready` | none; called again after reconnect |
-| `on_message`, `on_message_create` | `Message` |
+| `on_message`, `on_message_create`, `on_message_update` | `Message` |
 | `on_interaction` | `Interaction` |
 | `on_raw_event` | original event type and payload |
 | `on_error` | event name and exception |
@@ -30,7 +30,7 @@ Use a new client after closing; `await client.close()` cancels active handlers a
 Callbacks run concurrently; do not assume async handlers complete in order. Register multiple handlers using `@client.listen("message")` or `client.add_listener(func, "message")`.
 `await client.wait_for("message", check=lambda m: m.channel_id == "123", timeout=30)` waits for a future event. Checks must be synchronous.
 `client.ready_data` and `client.profile` retain raw data. User, server and channel caches are **best effort**: READY's complete schema is not documented. Caches are replaced on each READY and are not a live index of all server changes. Use REST or raw events when necessary.
-Message content, member data and presence require their corresponding settings in the portal; the SDK does not invent Discord-style intents or permission flags.
+Message content, member data and presence require their corresponding settings in the portal; the SDK does not invent Discord-style intents or permission flags. The gateway uses the documented Bot authorization and t/d envelope, with READY before activity. `gateway_event_counts` reports received event types. Prefix commands run only on message creation, never on edits. If a visible command has no author ID, the SDK attempts one documented message lookup; without a verified sender it will not execute. It does not retrieve redacted content. The READY.me and GET /bot ID handling also accommodates the shapes used in the independent Torero SDK fixtures; these are not real-service captures.
 
 Sharding: one client represents one shard. For four processes use shard_count=4 and shard_id 0 through 3. DMs go to shard 0 per the official docs. Auto-sync occurs on shard 0 only when commands are defined; coordinate deployments yourself.
 
@@ -39,9 +39,10 @@ Sharding: one client represents one shard. For four processes use shard_count=4 
 ```python
 channel = client.get_channel("123")  # cached, may be None
 message = await client.send_message("123", "Hello", previews=False)
-await message.reply("Reply")
-await message.edit("Changed", cards=[])
-message = await client.fetch_message("123", message.id)
+if message is not None:  # some successful writes have no response body
+    await message.reply("Reply")
+    await message.edit("Changed", cards=[])
+    message = await client.fetch_message("123", message.id)
 
 member = await client.fetch_member("456", "789")
 channel = await client.create_channel(
@@ -54,7 +55,7 @@ channel = await client.create_channel(
 ```
 
 Permission values are Matador's masks and decimal strings on the wire. Verify the applicable masks and bot permission settings before deploying.
-The SDK honors the documented partial message edit behavior (omitted fields stay and empty lists clear). Supply `files=[file_id, ...]` as the **complete** file list when editing. Omitted file IDs are removed by Matador.
+Message sends and edits return a Message when the response contains a message object, or None on an empty successful response. The SDK honors the documented partial message edit behavior (omitted fields stay and empty lists clear). Supply `files=[file_id, ...]` as the **complete** file list when editing. Omitted file IDs are removed by Matador.
 `await client.upload_file(channel_id, "/path/file.png")` uses an **experimental** raw binary body. The docs identify the upload route and name query but not the body or response schema. Validate in a live test before relying on it; you can call `client.request()` with the confirmed encoding instead.
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.

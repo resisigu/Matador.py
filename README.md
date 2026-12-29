@@ -4,8 +4,8 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.1.0a1 — alpha. Protocol fixtures and local mock-server tests are included.
-Live bot authentication and event schemas have not been verified with a real Matador token yet.
+**Status:** 0.1.0a2 — alpha. Protocol fixtures and local mock-server tests are included.
+The gateway and prefix pipeline have been regression-tested against local protocol fixtures. Live bot authentication/event delivery still needs confirmation with a real Matador token.
 This project is not affiliated with or endorsed by Matador.chat.
 
 ## Installation
@@ -60,6 +60,8 @@ bot.run()  # Reads MATADOR_TOKEN from the environment
 
 For a prefix bot you can also use `bot.run("TOKEN")`, but environment variables are safer.
 Use `await bot.start()` from an existing asyncio event loop instead of `run()`.
+
+If prefix commands do not respond, use `commands.Bot("!", debug=True)` or set `MATADOR_DEBUG=1`. The logs distinguish missing gateway events, omitted content, sender lookup, and command failures. See [live testing](https://github.com/resisigu/Matador.py/tree/main/tests) in the repository.
 
 > Matador's documented command registration is a bulk **replacement** of your application's commands.
 > Define the full command set before startup. While developing, use

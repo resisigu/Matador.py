@@ -38,7 +38,10 @@ class User(Model):
 
     @property
     def bot(self) -> bool:
-        return bool(self.raw.get("bot", False))
+        value = self.raw.get("bot", self.raw.get("is_bot", False))
+        return value is True or (type(value) is int and value == 1) or (
+            isinstance(value, str) and value.lower() == "true"
+        )
 
     @property
     def mention(self) -> str:
@@ -91,7 +94,7 @@ class Channel(Model):
     def mention(self) -> str:
         return channel_mention(self.id)
 
-    async def send(self, content: str | None = None, **kwargs: Any) -> Message:
+    async def send(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self._client.send_message(self.id, content, **kwargs)
 
     async def fetch_message(self, message_id: Any) -> Message:
@@ -120,7 +123,13 @@ class Server(Model):
 class Message(Model):
     @property
     def content(self) -> str:
-        return str(self.raw.get("content") or "")
+        value = self.raw.get("content")
+        return value if isinstance(value, str) else ""
+
+    @property
+    def has_content(self) -> bool:
+        """False when the protocol omitted or redacted the body."""
+        return isinstance(self.raw.get("content"), str)
 
     @property
     def channel_id(self) -> str:
@@ -129,7 +138,24 @@ class Message(Model):
     @property
     def author(self) -> User | None:
         author = self.raw.get("author")
-        return User(self._client, author) if isinstance(author, dict) else None
+        if isinstance(author, Mapping):
+            data = dict(author)
+            if isinstance(data.get("user"), Mapping):
+                data = {**data, **data["user"]}
+        else:
+            data = {}
+        candidate = data.get("id")
+        if candidate is None:
+            candidate = self.raw.get("author_id")
+        if candidate is None and isinstance(author, (str, int)):
+            candidate = author
+        try:
+            data["id"] = snowflake(candidate)
+        except (TypeError, ValueError):
+            return None
+        if "bot" not in data and "author_bot" in self.raw:
+            data["bot"] = self.raw["author_bot"]
+        return User(self._client, data)
 
     @property
     def channel(self) -> Channel:
@@ -140,10 +166,10 @@ class Message(Model):
         value = self.raw.get("server_id") or self.channel.server_id
         return self._client.get_server(value) if value is not None else None
 
-    async def reply(self, content: str | None = None, **kwargs: Any) -> Message:
+    async def reply(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.channel.send(content, reply_to=self.id, **kwargs)
 
-    async def edit(self, content: str | None = None, **kwargs: Any) -> Message:
+    async def edit(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self._client.edit_message(self.channel_id, self.id, content, **kwargs)
 
 
@@ -171,6 +197,25 @@ class Interaction(Model):
     @property
     def channel_id(self) -> str | None:
         value = self.raw.get("channel_id")
+        if value is None and isinstance(self.raw.get("channel"), Mapping):
+            value = self.raw["channel"].get("id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def channel(self) -> Channel | None:
+        channel_id = self.channel_id
+        if channel_id is None:
+            return None
+        data = self.raw.get("channel")
+        return self._client.get_channel(channel_id) or Channel(
+            self._client, {"id": channel_id, **(data if isinstance(data, Mapping) else {})}
+        )
+
+    @property
+    def server_id(self) -> str | None:
+        value = self.raw.get("server_id")
+        if value is None and isinstance(self.raw.get("server"), Mapping):
+            value = self.raw["server"].get("id")
         return snowflake(value) if value is not None else None
 
     @property

@@ -35,10 +35,20 @@ The local copy is ignored by Git. Alternatively, run the original script without
 4. Launch the bot:
 
 ```bash
-python tests/live_bot.local.py
+MATADOR_DEBUG=1 python tests/live_bot.local.py
 ```
 
-The terminal also prints `[RAW MESSAGE EVENT]` when the gateway emits an event with `MESSAGE` in its name, even if its type differs from `MESSAGE_CREATE`. When a message is parsed, it prints a `[MESSAGE]` line with its channel, author, bot flag, and content. This is diagnostic output; it does not print tokens or raw interaction payloads.\n\nIf `content=''` or the `[MESSAGE]` line never appears, the gateway delivery/schema needs investigation. If the line shows `!ping` but no reply appears, check the following `[ERROR]` output for the command/reply failure.\n\nTry these messages in the private test server:
+The SDK logs every application WebSocket frame's type/length, event name, parsed-message metadata and prefix dispatch result, without printing message text, authorization headers or interaction tokens. On Windows PowerShell, set `$env:MATADOR_DEBUG="1"` before launching. The current tracked script enables debug by default.
+
+If the local copy predates the fix, run `git pull` and `python -m pip install -e .` first; do not overwrite your gitignored file containing credentials. Verify the imported version with `python -c "import matador; print(matador.__version__, matador.__file__)"`. To run a fresh prefix-only probe, leave both IDs unset and execute `python tests/live_bot.py` (enter the token at the hidden prompt).
+
+- No `gateway event=MESSAGE_CREATE` after a human sends a message: check the app's Message content setting, reconnect after changing it, ensure the bot has access to the channel, and verify that slash interactions still arrive on this same process. The SDK cannot create a gateway event which the service did not send.
+- `content_present=False`: body is not delivered; the SDK does not fetch a redacted body.
+- `prefix failed`: inspect the safe error type/status.
+- `prefix completed: ping`: the handler finished successfully.
+
+Try these messages in the private test server:
+
 - `!ping` (reply)
 - `!add 2 3` (integer arguments)
 - `!echo hello world` (trailing text argument)

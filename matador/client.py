@@ -6,6 +6,7 @@ import inspect
 import logging
 import mimetypes
 import os
+import re
 from collections import defaultdict
 from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
@@ -28,6 +29,10 @@ def _event_name(name: str) -> str:
     return name
 
 
+def _wire_event_name(kind: str) -> str:
+    return kind.upper().replace(".", "_").replace("-", "_")
+
+
 def _objects(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         value = list(value.values())
@@ -40,7 +45,8 @@ class Client:
     def __init__(self, *, base_url: str | None = None, app_id: Any = None,
                  shard_id: int = 0, shard_count: int = 1,
                  session: aiohttp.ClientSession | None = None,
-                 timeout: float = 30, max_rate_retries: int = 5) -> None:
+                 timeout: float = 30, max_rate_retries: int = 5,
+                 debug: bool | None = None) -> None:
         self.http = HTTPClient(base_url=base_url or os.getenv("MATADOR_URL") or DEFAULT_URL,
                                session=session, timeout=timeout, max_rate_retries=max_rate_retries)
         value = app_id if app_id is not None else os.getenv("MATADOR_APP_ID")
@@ -48,6 +54,9 @@ class Client:
         self.shard_id, self.shard_count = shard_id, shard_count
         if shard_count < 1 or not 0 <= shard_id < shard_count:
             raise ValueError("Expected 0 <= shard_id < shard_count")
+        self.debug = (os.getenv("MATADOR_DEBUG", "").lower() in ("1", "true", "yes")
+                      if debug is None else bool(debug))
+        self.gateway_event_counts: dict[str, int] = defaultdict(int)
         self._gateway: Gateway | None = None
         self._ready = asyncio.Event()
         self._closed = False
@@ -167,18 +176,28 @@ class Client:
         for listener in self._listeners.get(key, [])[:]:
             self._schedule(listener, key, args)
 
-    def _read_identity(self, data: Any) -> None:
+    def _debug(self, message: str) -> None:
+        if self.debug:
+            print(f"[Matador.py] {message}", flush=True)
+
+    def _read_identity(self, data: Any, *, profile: bool = False) -> None:
         if not isinstance(data, dict):
             return
         app = data.get("app") or data.get("application")
         candidate = data.get("app_id") or (app.get("id") if isinstance(app, dict) else None)
+        # GET /bot identifies the application; READY.me identifies the bot user.
+        if candidate is None and profile:
+            candidate = data.get("id")
         if self.app_id is None and candidate is not None:
             try:
                 self.app_id = snowflake(candidate)
             except (TypeError, ValueError):
                 pass
-        user = data.get("user") or data.get("bot")
-        if not isinstance(user, dict) and "id" in data and ("name" in data or "username" in data):
+        user = data.get("me") or data.get("user") or data.get("bot")
+        # Older fixtures and API variants with explicit app_id may expose a
+        # flattened user. Never mistake the application ID alone for a user.
+        if (not isinstance(user, dict) and profile and "app_id" in data
+                and "id" in data and ("name" in data or "username" in data)):
             user = data
         if isinstance(user, dict) and "id" in user:
             try:
@@ -190,6 +209,10 @@ class Client:
 
     async def _handle_gateway(self, kind: str, data: Any) -> None:
         self.dispatch("raw_event", kind, data)
+        kind = _wire_event_name(kind)
+        if re.fullmatch(r"[A-Z0-9_]{1,80}", kind):
+            self.gateway_event_counts[kind] += 1
+            self._debug(f"gateway event={kind} count={self.gateway_event_counts[kind]}")
         if kind == "READY":
             self.ready_data = data
             self._read_identity(data)
@@ -211,16 +234,48 @@ class Client:
                         self._channels[channel.id] = channel
                     except (ValueError, TypeError):
                         continue
+                for info in _objects(data.get("dms")):
+                    try:
+                        channel = Channel(self, info)
+                        self._channels[channel.id] = channel
+                    except (ValueError, TypeError):
+                        continue
+            self._debug(f"ready: app_id={self.app_id}, bot_user={self.user.id if self.user else None}, "
+                        f"servers={len(self._servers)}, channels={len(self._channels)}")
             self._ready.set()
             self.dispatch("ready")
             return
-        if kind == "MESSAGE_CREATE" and isinstance(data, dict):
+        if kind in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
+            if not isinstance(data, dict):
+                self._debug("message ignored: payload is not an object")
+                return
+            # The documented payload is flat. Accept a named message wrapper
+            # as well, without treating unrelated events as message creation.
+            nested = data.get("message")
+            if isinstance(nested, dict):
+                data = {**data, **nested}
             message = Message(self, data)
-            self.dispatch("message_create", message)
-            self.dispatch("message", message)
+            try:
+                _ = message.id, message.channel_id
+            except (KeyError, TypeError, ValueError):
+                self._debug("message ignored: missing or invalid message/channel ID")
+                return
+            self._debug(f"message: id={message.id}, content_length={len(message.content)}, "
+                        f"content_present={message.has_content}, author_present={message.author is not None}")
+            self.dispatch(kind.lower(), message)
+            if kind == "MESSAGE_CREATE":
+                self.dispatch("message", message)
             return
         if kind == "INTERACTION" and isinstance(data, dict):
-            self.dispatch("interaction", Interaction(self, data))
+            interaction = Interaction(self, data)
+            try:
+                _ = interaction.id
+                if not isinstance(data.get("token"), str) or not data["token"]:
+                    raise ValueError("Missing interaction token")
+            except (KeyError, TypeError, ValueError):
+                self._debug("interaction ignored: missing or invalid ID/token")
+                return
+            self.dispatch("interaction", interaction)
             return
         # Future and undocumented event names remain available with their original payload.
         self.dispatch(kind.lower(), data)
@@ -231,7 +286,8 @@ class Client:
             raise ValueError("Pass a bot token or set MATADOR_TOKEN")
         self.http.set_token(token)
         self.profile = await self.http.request("GET", "/api/v1/bot")
-        self._read_identity(self.profile)
+        self._read_identity(self.profile, profile=True)
+        self._debug(f"login succeeded; app_id={self.app_id}")
         return self.profile
 
     async def setup_hook(self) -> None:
@@ -242,7 +298,8 @@ class Client:
             raise RuntimeError("Client is already connected")
         self.http.auth_headers()
         self._gateway = Gateway(self.http, self._handle_gateway, shard_id=self.shard_id,
-                                shard_count=self.shard_count, on_disconnect=self._ready.clear)
+                                shard_count=self.shard_count, on_disconnect=self._ready.clear,
+                                diagnostic=self._debug)
         try:
             await self._gateway.run(reconnect=reconnect)
         finally:
@@ -308,24 +365,42 @@ class Client:
             raise InvalidData(f"Expected a JSON object for {cls.__name__}; use request() for raw responses")
         return cls(self, {**(defaults or {}), **data})
 
-    async def send_message(self, channel: Any, content: str | None = None, **kwargs: Any) -> Message:
+    async def send_message(self, channel: Any, content: str | None = None, **kwargs: Any) -> Message | None:
         channel_id = snowflake(channel)
         data = await self.request("POST", f"/api/v1/channels/{channel_id}/messages",
                                   json=message_payload(content, **kwargs))
-        return self._model(Message, data, {"channel_id": channel_id})
+        # A successful write may have no response body (e.g. HTTP 204).
+        if data is None:
+            return None
+        return self._message_receipt(data, channel_id)
 
     async def fetch_message(self, channel: Any, message: Any) -> Message:
         channel_id, message_id = snowflake(channel), snowflake(message)
         data = await self.request("GET", f"/api/v1/channels/{channel_id}/messages/{message_id}")
-        return self._model(Message, data, {"channel_id": channel_id, "id": message_id})
+        return self._message_receipt(data, channel_id, message_id)
 
-    async def edit_message(self, channel: Any, message: Any, content: str | None = None, **kwargs: Any) -> Message:
+    def _message_receipt(self, data: Any, channel_id: str, message_id: str | None = None) -> Message:
+        if isinstance(data, Mapping) and isinstance(data.get("message"), Mapping):
+            data = data["message"]
+        defaults = {"channel_id": channel_id}
+        if message_id is not None:
+            defaults["id"] = message_id
+        message = self._model(Message, data, defaults)
+        try:
+            if message.channel_id != channel_id or (message_id is not None and message.id != message_id):
+                raise InvalidData("Message receipt IDs do not match request")
+            _ = message.id
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidData("Invalid message receipt") from exc
+        return message
+
+    async def edit_message(self, channel: Any, message: Any, content: str | None = None, **kwargs: Any) -> Message | None:
         channel_id, message_id = snowflake(channel), snowflake(message)
         data = await self.request("PATCH", f"/api/v1/channels/{channel_id}/messages/{message_id}",
                                   json=message_payload(content, **kwargs))
         if data is None:
-            return await self.fetch_message(channel_id, message_id)
-        return self._model(Message, data, {"channel_id": channel_id, "id": message_id})
+            return None
+        return self._message_receipt(data, channel_id, message_id)
 
     async def upload_file(self, channel: Any, path: str | Path, *, name: str | None = None,
                           content_type: str | None = None) -> Any:

@@ -1,6 +1,11 @@
 import asyncio
 import hashlib
+import contextlib
+import io
 import hmac
+import json
+import tempfile
+from pathlib import Path
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -80,14 +85,18 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 ws = web.WebSocketResponse()
                 await ws.prepare(request)
                 await ws.send_json({"t": "READY", "d": {
-                    "user": {"id": "1", "name": "Bot", "bot": True},
+                    "me": {"id": "1", "name": "Bot"},
+                    "dms": [{"id": "15"}],
                     "servers": [{"id": "2", "name": "Test",
                                  "channels": [{"id": "3", "name": "general"}]}],
                 }})
                 await ws.send_json({"t": "MESSAGE_CREATE", "d": {
-                    "id": "4", "channel_id": "3", "content": '!add 2 3',
-                    "author": {"id": "5", "name": "Tester"},
+                    "id": "14", "channel_id": "3", "content": "!ping", "author": {"id": "5"},
                 }})
+                await ws.send_bytes(json.dumps({"t": "MESSAGE_CREATE", "d": {
+                    "id": "4", "channel_id": "3", "content": '!add 2 3',
+                    "author": {"id": "5"},
+                }}).encode())
                 await ws.send_json({"t": "INTERACTION", "d": {
                     "id": "6", "token": "abc", "kind": "chat", "name": "echo",
                     "options": [{"name": "text", "value": "hello"}],
@@ -106,7 +115,7 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"id": "10"})
             self.assertEqual(auth, "Bot test-token")
             if path == "/api/v1/bot":
-                return web.json_response({"id": "1", "name": "Bot", "app_id": "9"})
+                return web.json_response({"id": "9"})
             if path == "/retry":
                 if len([c for c in self.calls if c[1] == path]) == 1:
                     return web.json_response({"code": "slow_down", "message": "Wait"},
@@ -122,6 +131,16 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"id": "13", "name": body["name"]})
             if "/members/" in path:
                 return web.json_response({"user": {"id": "5", "name": "Tester"}, "roles": ["7"]})
+            if path.endswith("/files"):
+                self.assertEqual(request.query["name"], "example.txt")
+                self.assertEqual(await request.read(), b"upload")
+                return web.json_response({"id": "88"})
+            if path.endswith("/messages/44") and request.method == "GET":
+                return web.json_response({"id": "44", "channel_id": "3", "author": {"id": "5"}})
+            if path.endswith("/messages/45") and request.method == "GET":
+                return web.json_response({"id": "45", "channel_id": "3"})
+            if (request.method in ("POST", "PATCH") and (body or {}).get("content") == "empty response"):
+                return web.Response(status=204)
             if "/messages" in path:
                 return web.json_response({"id": "10", "channel_id": "3",
                                           "content": (body or {}).get("content", "")})
@@ -191,7 +210,7 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_gateway_and_commands(self):
         bot = commands.Bot("!", base_url=self.base, command_server="2")
-        ready, prefix, slash, unknown = [asyncio.Event() for _ in range(4)]
+        ready, prefix, slash, unknown, text_prefix = [asyncio.Event() for _ in range(5)]
         errors = []
 
         @bot.event
@@ -199,7 +218,14 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bot.user.id, "1")
             self.assertTrue(bot.is_ready())
             self.assertEqual(bot.get_channel(3).name, "general")
+            self.assertEqual(bot.get_channel(15).id, "15")
+            self.assertEqual(bot.app_id, "9")
             ready.set()
+
+        @bot.command()
+        async def ping(ctx):
+            await ctx.reply("Pong!")
+            text_prefix.set()
 
         @bot.command()
         async def add(ctx, a: int, b: int):
@@ -222,13 +248,15 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
         task = asyncio.create_task(bot.start("test-token", reconnect=False))
         try:
-            await asyncio.wait_for(asyncio.gather(ready.wait(), prefix.wait(), slash.wait(), unknown.wait()), 3)
+            await asyncio.wait_for(asyncio.gather(ready.wait(), prefix.wait(), slash.wait(), unknown.wait(), text_prefix.wait()), 3)
             self.assertEqual(errors, [])
+            self.assertEqual(bot.gateway_event_counts["MESSAGE_CREATE"], 2)
             sync = next(c for c in self.calls if c[1].endswith("/commands"))
             self.assertEqual(sync[4], {"server": "2"})
             self.assertEqual(sync[3][0]["options"][0]["kind"], "text")
             self.assertEqual(sync[3][0]["options"][0]["required"], True)
             self.assertTrue(any(c[3] == {"content": "5", "reply_to": "4"} for c in self.calls))
+            self.assertTrue(any(c[3] == {"content": "Pong!", "reply_to": "14"} for c in self.calls))
             self.assertTrue(any(c[3] == {"content": "hello", "private": True} for c in self.calls))
         finally:
             await bot.close()
@@ -251,3 +279,133 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                                                               "kind": "button", "name": "yes"}))
         self.assertEqual(self.calls[-1][3], {"content": "yes", "private": True})
         await bot.close()
+
+    async def test_missing_author_and_redacted_message(self):
+        bot = commands.Bot("!", base_url=self.base, auto_sync=False)
+        await bot.login("test-token")
+        await bot._handle_gateway("READY", {"me": {"id": "1"}})
+        received = []
+
+        @bot.command()
+        async def ping(ctx):
+            received.append(ctx.author.id)
+            await ctx.reply("Pong!")
+
+        try:
+            # Inference of sender only for command messages with visible text.
+            await bot.process_commands(matador.Message(bot, {"id": "44", "channel_id": "3", "content": "!ping"}))
+            self.assertEqual(received, ["5"])
+            await bot.process_commands(matador.Message(bot, {"id": "45", "channel_id": "3", "content": "!ping"}))
+            self.assertEqual(received, ["5"])
+            previous = len(self.calls)
+            for data in [
+                {"id": "44", "channel_id": "3", "content": None},
+                {"id": "44", "channel_id": "3", "content": "!unknown"},
+                {"id": "4", "channel_id": "3", "content": "!ping", "author": {"id": "1"}},
+                {"id": "4", "channel_id": "3", "content": "!ping", "author": {"id": "8", "bot": True}},
+            ]:
+                await bot.process_commands(matador.Message(bot, data))
+            self.assertEqual(len(self.calls), previous)
+            await bot.process_commands(matador.Message(bot, {"id": "4", "channel_id": "3", "content": "!ping",
+                                                            "author": {"id": "5", "bot": "false"}}))
+            self.assertEqual(received, ["5", "5"])
+        finally:
+            await bot.close()
+
+    async def test_gateway_message_variants_and_update(self):
+        bot = commands.Bot("!", base_url=self.base, auto_sync=False)
+        seen = []
+        updated = []
+
+        @bot.command()
+        async def ping(ctx):
+            seen.append(ctx.author.id)
+
+        @bot.listen("message_update")
+        async def on_update(message):
+            updated.append(message.id)
+
+        try:
+            await bot._handle_gateway("READY", {"me": {"id": "1"}})
+            for bad in (None, {}, {"id": "?", "channel_id": "3"}):
+                await bot._handle_gateway("MESSAGE_CREATE", bad)
+            await bot._handle_gateway("message.create", {"message": {
+                "id": "4", "channel_id": "3", "content": "!ping", "author_id": "5"}})
+            await bot._handle_gateway("MESSAGE_UPDATE", {
+                "id": "4", "channel_id": "3", "content": "!ping", "author": {"id": "5"}})
+            await asyncio.sleep(0)
+            self.assertEqual(seen, ["5"])
+            self.assertEqual(updated, ["4"])
+            self.assertEqual(bot.gateway_event_counts["MESSAGE_CREATE"], 4)
+        finally:
+            await bot.close()
+
+    async def test_empty_message_receipts_and_upload(self):
+        await self.client.login("test-token")
+        self.assertIsNone(await self.client.send_message(3, "empty response"))
+        self.assertIsNone(await self.client.edit_message(3, 10, "empty response"))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "example.txt"
+            path.write_bytes(b"upload")
+            self.assertEqual(await self.client.upload_file(3, path), {"id": "88"})
+
+    async def test_global_sync_and_components(self):
+        bot = commands.Bot(base_url=self.base)
+        await bot.login("test-token")
+        self.assertIsNone(bot.user)
+        seen = []
+
+        @bot.slash_command()
+        async def global_ping(interaction):
+            pass
+
+        @bot.menu("pick")
+        async def pick(interaction):
+            seen.extend(interaction.values)
+
+        @bot.form("feedback")
+        async def feedback(interaction):
+            seen.append(interaction.options["message"])
+
+        @bot.autocomplete("search")
+        async def suggest(interaction):
+            seen.append(interaction.name)
+
+        try:
+            await bot.setup_hook()
+            self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/apps/9/commands"))
+            self.assertEqual(self.calls[-1][4], {})
+            for data in [
+                {"kind": "menu", "name": "pick", "values": ["one"]},
+                {"kind": "form", "name": "feedback", "options": {"message": "hello"}},
+                {"kind": "suggest", "name": "search"},
+            ]:
+                interaction = matador.Interaction(bot, {"id": "6", "token": "abc",
+                                                        "channel": {"id": "3"}, **data})
+                self.assertEqual(interaction.channel_id, "3")
+                self.assertEqual(interaction.channel.id, "3")
+                await bot.process_interaction(interaction)
+            self.assertEqual(seen, ["one", "hello", "search"])
+        finally:
+            await bot.close()
+
+    async def test_debug_does_not_log_content_or_tokens(self):
+        bot = commands.Bot("!", base_url=self.base, debug=True, auto_sync=False)
+        buffer = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buffer):
+                await bot.login("test-token")
+                await bot._handle_gateway("READY", {"me": {"id": "1"}})
+                await bot._handle_gateway("MESSAGE_CREATE", {
+                    "id": "4", "channel_id": "3", "content": "!private-message-body", "author": {"id": "5"}})
+                await bot._handle_gateway("INTERACTION", {
+                    "id": "6", "token": "secret-interaction-token", "kind": "chat"})
+                await asyncio.sleep(0)
+            output = buffer.getvalue()
+            self.assertIn("gateway event=MESSAGE_CREATE", output)
+            self.assertIn("content_present=True", output)
+            self.assertIn("prefix ignored:", output)
+            for secret in ("test-token", "private-message-body", "secret-interaction-token"):
+                self.assertNotIn(secret, output)
+        finally:
+            await bot.close()

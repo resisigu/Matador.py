@@ -49,6 +49,16 @@ bot.run()
 - テスト時は `commands.Bot("!", command_server="テストサーバーID")` をおすすめします。
 - 5秒以内に応答できない場合は `await interaction.defer()`、完了後に `await interaction.edit_response("完了")` を利用します。
 
+## プレフィックスが反応しない場合
+
+```bash
+git pull
+python -m pip install -e .
+MATADOR_DEBUG=1 python tests/live_bot.local.py
+```
+
+トークンを入れたローカルファイルは上書きしないでください。診断ログはイベント名と受信状況、本文の有無、コマンドの実行結果を表示します（トークンや本文は出力しません）。`MESSAGE_CREATE` が来ない場合は、Botのチャンネルアクセス権限とMessage content設定を確認し、再接続してください。設定が合っていても受信できない場合は、Matador側の配信状況を調べる必要があります。通常は `command_server` を指定しない場合、スラッシュコマンドは全サーバー向けに登録されます。
+
 詳細は [APIガイド](guide.md) と [サンプル](../examples/) を参照してください。
 
-**注意:** 初版はアルファ版です。公式ドキュメントを基に実装・モックテストしていますが、実際のBotトークンを使った結合テストは未実施です。公開されていない機能やDiscord独自の権限・Intent仕様は含めていません。
+**注意:** 現在はアルファ版です。公式ドキュメントを基に実装・モックテストしていますが、実際のBotトークンを使った結合テストは未実施です。公開されていない機能やDiscord独自の権限・Intent仕様は含めていません。
