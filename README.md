@@ -4,7 +4,7 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.1.0a2 — alpha. Protocol fixtures and local mock-server tests are included.
+**Status:** 0.1.0a3 — alpha. Protocol fixtures and local mock-server tests are included.
 Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
