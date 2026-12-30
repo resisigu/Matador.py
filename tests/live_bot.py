@@ -1,56 +1,140 @@
-"""Manual live test bot. Copy to live_bot.local.py before entering credentials."""
+"""A practical Matador.py bot example using normal application commands.
 
-import asyncio
-from getpass import getpass
+Run with MATADOR_TOKEN in the environment. Management commands are disabled
+unless an administrator account and its server have been explicitly configured.
+This example never modifies resources automatically on startup.
+"""
+
+import logging
 import os
-import re
-import time
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 import matador
 from matador.ext import commands
 
 
-# ===== Settings (edit only your gitignored live_bot.local.py copy) =====
-TOKEN = ""            # Bot token from the Matador Developer Portal
-APP_ID = ""           # Application ID (needed for slash command testing)
-TEST_SERVER_ID = ""   # Private test server ID (needed for slash command testing)
-TEST_OPERATOR_ID = "" # User ID allowed to run moderation probes
-TEST_TARGET_BOT_ID = "" # User ID of a separate disposable test bot (not app ID)
-PREFIX = "!"
-# ======================================================================
+# Configuration: keep the Bot token outside source control.
+TOKEN = os.getenv("MATADOR_TOKEN", "")
+PREFIX = os.getenv("MATADOR_PREFIX", "!")
+APP_ID = os.getenv("MATADOR_APP_ID") or None
+COMMAND_SERVER = os.getenv("MATADOR_COMMAND_SERVER") or None
+SYNC_COMMANDS = os.getenv("MATADOR_SYNC_COMMANDS") == "1"
+SYNC_GLOBAL = os.getenv("MATADOR_SYNC_GLOBAL") == "1"
+ADMIN_SERVER = os.getenv("MATADOR_ADMIN_SERVER") or None
 
-APP_ID = APP_ID or os.getenv("MATADOR_APP_ID", "")
-TEST_SERVER_ID = TEST_SERVER_ID or os.getenv("MATADOR_TEST_SERVER", "")
-TEST_OPERATOR_ID = TEST_OPERATOR_ID or os.getenv("MATADOR_TEST_OPERATOR", "")
-TEST_TARGET_BOT_ID = TEST_TARGET_BOT_ID or os.getenv("MATADOR_TEST_TARGET_BOT", "")
-_moderation_lock = asyncio.Lock()
 
-# Never replace global application commands from this manual test.
-# Prefix commands and buttons also work without configuring slash commands.
+def configured_ids(variable: str) -> set[str]:
+    """Comma-separated, validated Matador user or role IDs."""
+    return {
+        matador.utils.snowflake(value.strip())
+        for value in os.getenv(variable, "").split(",") if value.strip()
+    }
+
+
+ADMIN_IDS = configured_ids("MATADOR_ADMIN_IDS")
+ASSIGNABLE_ROLES = configured_ids("MATADOR_ASSIGNABLE_ROLE_IDS")
+
+if COMMAND_SERVER:
+    COMMAND_SERVER = matador.utils.snowflake(COMMAND_SERVER)
+if ADMIN_SERVER:
+    ADMIN_SERVER = matador.utils.snowflake(ADMIN_SERVER)
+if SYNC_COMMANDS and not COMMAND_SERVER and not SYNC_GLOBAL:
+    raise ValueError("Set MATADOR_COMMAND_SERVER or explicitly enable MATADOR_SYNC_GLOBAL=1")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger("example_bot")
+
 bot = commands.Bot(
     command_prefix=PREFIX,
-    app_id=APP_ID or None,
-    command_server=TEST_SERVER_ID or None,
-    auto_sync=bool(APP_ID and TEST_SERVER_ID),
-    debug=True,
+    app_id=APP_ID,
+    command_server=COMMAND_SERVER,
+    auto_sync=SYNC_COMMANDS,
 )
 
 
+# ===== Events and error handling =====
+
 @bot.event
 async def on_ready():
-    print(f"Logged in as {bot.user}")
-    print(f"SDK version: {matador.__version__}; source: {matador.__file__}", flush=True)
-    print(f"Cached servers: {len(bot.servers)}")
-    print(f"Try {PREFIX}ping, {PREFIX}add 2 3, {PREFIX}echo hello, {PREFIX}card, {PREFIX}sdkhelp")
-    if TEST_OPERATOR_ID and TEST_TARGET_BOT_ID:
-        print("Moderation probes: !sdkmoderation, !sdkban confirm, !sdkunban confirm, !sdkkick confirm")
-    if bot.auto_sync:
-        print("Slash commands registered in the test server: /sdk_ping, /sdk_poll, /sdk_wait, /sdk_lifecycle")
-    else:
-        print("Slash command sync disabled. Set APP_ID and TEST_SERVER_ID to test it.")
+    logger.info("Connected as %s; servers=%d; SDK=%s",
+                bot.user.id if bot.user else "unknown", len(bot.servers), matador.__version__)
+
+
+def error_text(error: Exception) -> str:
+    if isinstance(error, commands.CheckFailure):
+        return "You do not have permission to use this command."
+    if isinstance(error, commands.BadArgument):
+        return "Invalid arguments. Check the command usage."
+    if isinstance(error, matador.HTTPException):
+        if error.status == 403:
+            return "The bot does not have the required permissions for this operation."
+        if error.status == 404:
+            return "The requested member or resource was not found."
+        if error.status == 429:
+            return "Too many requests. Please try again later."
+    if isinstance(error, ValueError):
+        return "Invalid input or configuration."
+    return "The operation failed. Please try again later."
+
+
+def log_error(event: str, error: Exception) -> None:
+    # Avoid logging raw responses, credentials or interaction tokens.
+    detail = f"HTTP {error.status}" if isinstance(error, matador.HTTPException) else type(error).__name__
+    logger.warning("%s: %s", event, detail)
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: Exception):
+    log_error("command", error)
+    await ctx.reply(error_text(error))
+
+
+@bot.event
+async def on_interaction_error(interaction: matador.Interaction, error: Exception):
+    log_error("interaction", error)
+    if not interaction.responded:
+        await interaction.reply(error_text(error), private=True)
+
+
+@bot.event
+async def on_error(event: str, error: Exception):
+    log_error(event, error)
+
+
+# ===== Public commands =====
+
+def help_card(include_admin: bool = False) -> matador.Card:
+    card = matador.Card(
+        title="Bot commands",
+        text=f"Prefix: {PREFIX}  |  Slash commands: /ping, /help, /about, /tools",
+        color="#3978e8",
+    ).add_field(name="Utilities", value=f"{PREFIX}ping, {PREFIX}help, {PREFIX}serverinfo")
+    if include_admin:
+        card.add_field(
+            name="Moderation",
+            value=(f"{PREFIX}kick <user> · {PREFIX}ban <user> · {PREFIX}unban <user>\n"
+                   f"{PREFIX}timeout <user> <minutes> · {PREFIX}untimeout <user>\n"
+                   f"{PREFIX}nick <user> <name> · {PREFIX}resetnick <user>\n"
+                   f"{PREFIX}memberinfo <user>"),
+        )
+        card.add_field(
+            name="Server management",
+            value=(f"{PREFIX}category <name> · {PREFIX}textchannel <name> [category ID]\n"
+                   f"{PREFIX}voicechannel <name> [category ID] · {PREFIX}role <name>\n"
+                   f"{PREFIX}addrole <user> <role> · {PREFIX}removerole <user> <role>"),
+        )
+    return card
+
+
+def is_admin(ctx: commands.Context) -> bool:
+    # Explicit application-level authorization, not an inferred server role.
+    # Matador additionally enforces the bot's own permissions and hierarchy.
+    return bool(
+        ADMIN_SERVER and ctx.server is not None and ctx.server.id == ADMIN_SERVER
+        and ctx.author is not None and not ctx.author.bot and ctx.author.id in ADMIN_IDS
+    )
 
 
 @bot.command()
@@ -59,501 +143,239 @@ async def ping(ctx: commands.Context):
 
 
 @bot.command()
-async def add(ctx: commands.Context, a: int, b: int):
-    await ctx.reply(f"{a} + {b} = {a + b}")
+async def help(ctx: commands.Context):
+    await ctx.reply(card=help_card(is_admin(ctx)))
 
 
 @bot.command()
-async def echo(ctx: commands.Context, *, text: str):
-    await ctx.reply(text)
+async def serverinfo(ctx: commands.Context):
+    server = ctx.server
+    if server is None:
+        await ctx.reply("Use this command inside a server.")
+        return
+    card = matador.Card(title=server.name, color="#3978e8")
+    card.add_field(name="Server ID", value=server.id)
+    card.add_field(name="Cached channels", value=str(len(server.channels)))
+    card.add_field(name="Cached categories", value=str(len(server.categories)))
+    await ctx.reply(card=card)
 
 
-@bot.command()
-async def card(ctx: commands.Context):
-    await ctx.send(
-        card=matador.Card(title="Matador.py test", text="Try the interactive components.")
-        .add_field(name="Version", value=matador.__version__),
-        buttons=[
-            matador.Button("Click me", id="sdk:click", main=True),
-            matador.Button("Show form", id="sdk:form"),
-        ],
-        menus=[
-            matador.Menu(id="sdk:menu", hint="Pick one")
-            .add_choice(value="one", label="One")
-            .add_choice(value="two", label="Two")
-        ],
-    )
-
-
-@bot.button("sdk:click")
-async def click(interaction: matador.Interaction):
-    await interaction.reply("Button works!", private=True)
-
-
-@bot.button("sdk:form")
-async def show_form(interaction: matador.Interaction):
-    form = matador.Form("sdk:feedback", "Test form").add_field(
-        id="message", label="Your message", long=True
-    )
-    await interaction.show_form(form)
-
-
-@bot.form("sdk:feedback")
-async def feedback(interaction: matador.Interaction):
-    await interaction.reply(
-        f"Form received: {interaction.options.get('message', '')}", private=True
-    )
-
-
-@bot.menu("sdk:menu")
-async def select_menu(interaction: matador.Interaction):
-    await interaction.reply(f"Selected: {', '.join(map(str, interaction.values))}", private=True)
-
-
-@bot.slash_command(about="Test a slash command")
-async def sdk_ping(interaction: matador.Interaction):
+@bot.slash_command(name="ping", about="Check whether the bot is online")
+async def slash_ping(interaction: matador.Interaction):
     await interaction.reply("Pong!", private=True)
 
 
-@bot.slash_command(about="Test command options and cards")
-async def sdk_poll(interaction: matador.Interaction, question: str):
+@bot.slash_command(name="help", about="View available commands")
+async def slash_help(interaction: matador.Interaction):
+    await interaction.reply(card=help_card(), private=True)
+
+
+@bot.slash_command(about="About this bot")
+async def about(interaction: matador.Interaction):
     await interaction.reply(
-        card=matador.Card(title=question),
-        buttons=[
-            matador.Button("Yes", id="sdk:yes", main=True),
-            matador.Button("No", id="sdk:no", color="red"),
+        card=matador.Card(title="About", text=f"Powered by Matador.py {matador.__version__}"),
+        private=True,
+    )
+
+
+# ===== Buttons, menus and forms =====
+
+@bot.slash_command(about="Open the utility menu")
+async def tools(interaction: matador.Interaction):
+    await interaction.reply(
+        card=matador.Card(title="Utilities", text="Choose a tool."),
+        buttons=[matador.Button("Text length", id="utility:length", main=True)],
+        menus=[
+            matador.Menu(id="utility:menu", hint="Select an option")
+            .add_choice(value="help", label="Command guide")
+            .add_choice(value="about", label="About this bot")
         ],
+        private=True,
     )
 
 
-@bot.button("sdk:yes")
-async def yes(interaction: matador.Interaction):
-    await interaction.reply("You chose Yes.", private=True)
+@bot.button("utility:length")
+async def text_length(interaction: matador.Interaction):
+    form = matador.Form("utility:length-form", "Text length")
+    form.add_field(id="text", label="Enter text", long=True)
+    await interaction.show_form(form)
 
 
-@bot.button("sdk:no")
-async def no(interaction: matador.Interaction):
-    await interaction.reply("You chose No.", private=True)
+@bot.form("utility:length-form")
+async def length_result(interaction: matador.Interaction):
+    text = interaction.options.get("text")
+    if not isinstance(text, str):
+        await interaction.reply("No text provided.", private=True)
+        return
+    await interaction.reply(f"Characters: {len(text)} | Words: {len(text.split())}", private=True)
 
 
-@bot.slash_command(about="Test a deferred interaction response")
-async def sdk_wait(interaction: matador.Interaction):
-    await interaction.defer(private=True)
-    await asyncio.sleep(2)
-    await interaction.edit_response("Deferred response works!")
+@bot.menu("utility:menu")
+async def utility_menu(interaction: matador.Interaction):
+    if interaction.values == ["help"]:
+        await interaction.reply(card=help_card(), private=True)
+    elif interaction.values == ["about"]:
+        await interaction.reply(f"Matador.py {matador.__version__}", private=True)
+    else:
+        await interaction.reply("Unknown option.", private=True)
 
 
-@bot.slash_command(about="Test response creation, editing and deletion")
-async def sdk_lifecycle(interaction: matador.Interaction):
-    await interaction.reply("Interaction lifecycle test", private=True)
-    await interaction.edit_response("Interaction response edit works!")
-    await asyncio.sleep(2)
-    await interaction.delete_response()
-    print("[API audit] interaction create/edit/delete: OK", flush=True)
+# ===== Moderation commands =====
 
-
-@bot.event
-async def on_error(event, error):
-    # Avoid printing credentials or interaction tokens in raw exceptions.
-    detail = f"HTTP {error.status}, code={error.code}" if isinstance(error, matador.HTTPException) else type(error).__name__
-    print(f"[ERROR] {event}: {detail}")
-
-
-
-# These commands only run in the explicitly configured private test server.
-# Created resources are retained, even on failure, for manual inspection.
-@bot.command()
-async def sdkhelp(ctx: commands.Context):
-    await ctx.reply(
-        "Live tests: !ping, !add 2 3, !echo hello, !card, "
-        "!sdkinfo, !sdkmessage, !sdkresources, !sdkdelete. "
-        "Moderation (configured operator/target only): !sdkmoderation, !sdkban confirm, "
-        "!sdkunban confirm, !sdkkick confirm. "
-        "Resource tests create objects in TEST_SERVER_ID; !sdkdelete removes only objects created by this process."
-    )
-
-
-def test_server(ctx: commands.Context):
-    if not TEST_SERVER_ID or ctx.server is None or ctx.server.id != TEST_SERVER_ID:
-        raise ValueError("This test is restricted to TEST_SERVER_ID")
+def management_server(ctx: commands.Context) -> matador.Server:
+    if not is_admin(ctx):
+        raise commands.CheckFailure("Management commands are restricted")
     return ctx.server
 
 
-# Store only resources created by this running probe. Never delete existing objects.
-_created = {}
-
-
-def error_summary(exc):
-    if isinstance(exc, matador.HTTPException):
-        code = str(exc.code or "unknown")
-        if code == bot.http.token or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", code):
-            code = "redacted"
-        return f"HTTP {exc.status} ({code})"
-    return type(exc).__name__
-
-
-async def probe(results, name, action):
-    try:
-        value = await action()
-        result = "OK"
-        if value is None:
-            result = "OK (no response body/object)"
-        results.append(f"{name}: {result}")
-        print(f"[API audit] {name}: {result}", flush=True)
-        return True, value
-    except Exception as exc:
-        detail = error_summary(exc)
-        results.append(f"{name}: {detail}")
-        # Keep detailed messages in the local terminal only. Never log raw
-        # bodies, interaction paths, exception traces or credentials.
-        if isinstance(exc, matador.HTTPException):
-            message = re.sub(r"https?://\S+|/api/v1/interactions/\S+", "[redacted URL]", exc.message)
-            token = bot.http.token
-            if token:
-                message = message.replace(token, "[redacted token]")
-            message = " ".join(message.split())[:300]
-            print(f"[API audit] {name}: {detail}; message={message!r}", flush=True)
-        else:
-            print(f"[API audit] {name}: {detail}", flush=True)
-        return False, None
-
-
-async def report(ctx, title, results):
-    print(f"[API audit] {title}: " + "; ".join(results), flush=True)
-    # Keep chat replies short even if many independent API checks fail.
-    chunk = title
-    for line in results:
-        if len(chunk) + len(line) > 900:
-            await ctx.reply(chunk)
-            chunk = title + " (continued)"
-        chunk += "\n" + line
-    await ctx.reply(chunk)
-
-
-def record(server, kind, obj):
-    _created.setdefault(server.id, []).append((kind, obj))
-    print(f"[API audit] retained {kind} ID={obj.id}", flush=True)
-
-
-def show_role_evidence(server, member):
-    # These are the visible role masks, not an effective-permission calculation.
-    # Missing or filtered READY roles are explicitly reported.
-    raw_roles = server.raw.get("roles")
-    if isinstance(raw_roles, dict):
-        raw_roles = list(raw_roles.values())
-    if not isinstance(raw_roles, list):
-        print("[API audit] READY does not expose server role definitions", flush=True)
-        return
-    ids = {str(r.get("id")) if isinstance(r, dict) else str(r) for r in member.roles}
-    ids.add(server.id)
-    seen = set()
-    mask = 0
-    for r in raw_roles:
-        if not isinstance(r, dict) or str(r.get("id")) not in ids:
-            continue
-        try:
-            mask |= int(r["permissions"])
-            seen.add(str(r["id"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    flags = matador.Permissions(mask)
-    print(f"[API audit] visible role IDs={sorted(ids)}; mask={mask}; missing={sorted(ids - seen)}; "
-          f"administrator={bool(flags & matador.Permissions.ADMINISTRATOR)}; "
-          f"manage_channels={bool(flags & matador.Permissions.MANAGE_CHANNELS)}; "
-          f"manage_roles={bool(flags & matador.Permissions.MANAGE_ROLES)} "
-          "(raw evidence only; not effective permissions)", flush=True)
+def management_target(ctx: commands.Context, person: matador.User) -> str:
+    if ctx.author is not None and person.id == ctx.author.id:
+        raise commands.BadArgument("Cannot target yourself")
+    if bot.user is not None and person.id == bot.user.id:
+        raise commands.BadArgument("Cannot target this bot")
+    if person.id in ADMIN_IDS:
+        raise commands.BadArgument("Cannot target a configured administrator")
+    return person.id
 
 
 @bot.command()
-async def sdkinfo(ctx: commands.Context):
-    server = test_server(ctx)
-    results = []
-    await probe(results, "GET /bot", lambda: bot.request("GET", "/api/v1/bot"))
-    if bot.user is not None:
-        ok, member = await probe(results, "fetch bot member", lambda: server.fetch_member(bot.user.id))
-        if ok and member is not None:
-            show_role_evidence(server, member)
-    await report(ctx, f"SDK {matador.__version__}; server={server.name}; "
-                 f"cached channels={len(server.channels)}, categories={len(server.categories)}", results)
-
-
-async def find_own_probe_message(channel, content):
-    # An empty success response may not contain a message receipt.
-    if bot.user is None:
-        raise ValueError("Missing bot identity")
-    matches = [msg for msg in await channel.history()
-               if msg.content == content and msg.author is not None and msg.author.id == bot.user.id]
-    if len(matches) != 1:
-        raise ValueError("Cannot uniquely identify the test message")
-    return matches[0]
+@commands.check(is_admin)
+async def memberinfo(ctx: commands.Context, person: matador.User):
+    member = await management_server(ctx).fetch_member(person)
+    card = matador.Card(title="Member information", color="#3978e8")
+    card.add_field(name="User ID", value=member.id)
+    card.add_field(name="Username", value=member.name or "Unknown")
+    card.add_field(name="Nickname", value=member.nick or "(none)")
+    card.add_field(name="Timeout", value=(matador.utils.timestamp(member.timeout_until)
+                                        if member.timeout_until else "(none)"))
+    await ctx.reply(card=card)
 
 
 @bot.command()
-async def sdkmessage(ctx: commands.Context):
-    test_server(ctx)
-    channel = ctx.channel
-    results = []
-    await probe(results, "typing", channel.trigger_typing)
-    await probe(results, "history", channel.history)
-    await probe(results, "pins", channel.pins)
-    content = "Matador.py message test " + uuid4().hex
-    ok, msg = await probe(results, "send", lambda: channel.send(content))
-    if ok and msg is None:
-        _, msg = await probe(results, "find sent message", lambda: find_own_probe_message(channel, content))
-    if msg is not None:
-        for name, action in [
-            ("fetch", lambda: channel.fetch_message(msg.id)),
-            ("edit", lambda: msg.edit(content + " edited")),
-            ("reaction add", lambda: msg.add_reaction("👍")),
-            ("reaction remove", lambda: msg.remove_reaction("👍")),
-            ("pin", msg.pin), ("unpin", msg.unpin), ("delete", msg.delete),
-        ]:
-            await probe(results, name, action)
-    else:
-        results.append("fetch/edit/reaction/pin/delete: SKIP (no message ID)")
-    with TemporaryDirectory() as tmp:
-        path = Path(tmp) / "matador-sdk-probe.txt"
-        path.write_text("Matador.py live upload probe", encoding="utf-8")
-        ok, uploaded = await probe(results, "file upload", lambda: channel.upload(path))
-        file_id = uploaded.get("id") if isinstance(uploaded, dict) else uploaded
-        if ok and isinstance(file_id, (str, int)) and not isinstance(file_id, bool):
-            content = "SDK file probe " + uuid4().hex
-            ok, attachment = await probe(results, "send attachment",
-                                         lambda: channel.send(content, files=[str(file_id)]))
-            if ok and attachment is None:
-                _, attachment = await probe(results, "find attachment message",
-                                             lambda: find_own_probe_message(channel, content))
-            if attachment is not None:
-                await probe(results, "delete attachment message", attachment.delete)
-        elif ok:
-            results.append("send attachment: SKIP (unknown upload receipt)")
-    await report(ctx, "Message test", results)
+@commands.check(is_admin)
+async def kick(ctx: commands.Context, person: matador.User):
+    await management_server(ctx).kick(management_target(ctx, person))
+    await ctx.reply(f"Kicked user {person.id}.")
 
 
 @bot.command()
-async def sdkresources(ctx: commands.Context):
-    server = test_server(ctx)
-    suffix = uuid4().hex[:8]
-    results = []
-    if bot.user is not None:
-        ok, member = await probe(results, "fetch bot member", lambda: server.fetch_member(bot.user.id))
-        if ok and member is not None:
-            show_role_evidence(server, member)
-    if ctx.author is not None:
-        await probe(results, "fetch caller member", lambda: server.fetch_member(ctx.author.id))
-
-    # The official documentation shows kind=text. Test this baseline even if
-    # the experimental category or role routes are forbidden.
-    _, text = await probe(results, "standalone text create",
-                          lambda: server.create_text_channel("sdk-text-" + suffix))
-    if text is not None:
-        record(server, "text", text)
-        await probe(results, "text rename", lambda: text.rename("sdk-renamed-" + suffix))
-        await probe(results, "text topic", lambda: text.set_topic("Matador.py live test"))
-    _, category = await probe(results, "category create",
-                              lambda: server.create_category("sdk-category-" + suffix))
-    if category is not None:
-        record(server, "category", category)
-        await probe(results, "category rename", lambda: category.rename("sdk-category-renamed-" + suffix))
-        _, child = await probe(results, "nested text create",
-                               lambda: server.create_text_channel("sdk-child-" + suffix, category=category))
-        if child is not None:
-            record(server, "text", child)
-    else:
-        results.append("nested text create: SKIP (no category ID)")
-
-    _, voice = await probe(results, "voice create", lambda: server.create_voice_channel("sdk-voice-" + suffix))
-    if voice is not None:
-        record(server, "voice", voice)
-
-    _, role = await probe(results, "role create", lambda: server.create_role("sdk-role-" + suffix, permissions=0))
-    if role is not None:
-        record(server, "role", role)
-        await probe(results, "role edit", lambda: role.edit(name="sdk-role-renamed-" + suffix,
-                                                            permissions=0, hoist=True, mentionable=False))
-        # The new unprivileged role is not used by other members.
-        for label, channel in (("category", category), ("text", text)):
-            if channel is not None:
-                await probe(results, label + " overwrite", lambda: channel.set_permissions(role, view_channels=False))
-                await probe(results, label + " overwrite delete", lambda: channel.delete_overwrite(role))
-        if bot.user is not None:
-            ok, _ = await probe(results, "grant new zero-permission role to bot", lambda: server.add_role(bot.user.id, role))
-            if ok:
-                await probe(results, "remove new role from bot", lambda: server.remove_role(bot.user.id, role))
-    else:
-        results.append("role edit/assignment/overwrites: SKIP (no role ID)")
-    await report(ctx, "Resource test (created objects retained; !sdkdelete cleans up this process only)", results)
+@commands.check(is_admin)
+async def ban(ctx: commands.Context, person: matador.User):
+    await management_server(ctx).ban(management_target(ctx, person))
+    await ctx.reply(f"Banned user {person.id}.")
 
 
 @bot.command()
-async def sdkdelete(ctx: commands.Context):
-    server = test_server(ctx)
-    results = []
-    resources = _created.get(server.id, [])
-    # Delete channels before categories and roles, and keep failed entries.
-    failed = []
-    for kind in ("text", "voice", "category", "role"):
-        for item_kind, obj in resources:
-            if item_kind != kind:
-                continue
-            action = (lambda: server.delete_role(obj)) if kind == "role" else obj.delete
-            ok, _ = await probe(results, f"delete {kind} {obj.id}", action)
-            if not ok:
-                failed.append((kind, obj))
-    _created[server.id] = failed
-    await report(ctx, "Delete test", results or ["No resources from this process"])
-
-
-def moderation_server(ctx):
-    server = test_server(ctx)
-    if not TEST_OPERATOR_ID or not TEST_TARGET_BOT_ID:
-        raise ValueError("Set TEST_OPERATOR_ID and TEST_TARGET_BOT_ID first")
-    if ctx.author is None or ctx.author.id != TEST_OPERATOR_ID or ctx.author.bot:
-        raise ValueError("Only the configured test operator can run moderation probes")
-    if bot.user is None or bot.user.id == TEST_TARGET_BOT_ID:
-        raise ValueError("The target must be a separate test bot")
-    return server
-
-
-async def fetch_target(server):
-    member = await server.fetch_member(TEST_TARGET_BOT_ID)
-    if not member.bot or member.id != TEST_TARGET_BOT_ID:
-        raise ValueError("The configured target is not a verified bot member")
-    return member
-
-
-async def verify_target_absent(server):
-    try:
-        await server.fetch_member(TEST_TARGET_BOT_ID)
-    except matador.HTTPException as exc:
-        if exc.status == 404:
-            return
-        raise
-    raise RuntimeError("Target is still a member")
-
-
-async def verify_ban(server, expected):
-    bans = await bot.request("GET", f"/api/v1/servers/{server.id}/bans")
-    if not isinstance(bans, list):
-        raise ValueError("Unexpected ban list response")
-    present = any(isinstance(entry, dict) and isinstance(entry.get("user"), dict)
-                  and str(entry["user"].get("id")) == TEST_TARGET_BOT_ID
-                  for entry in bans)
-    if present != expected:
-        raise RuntimeError("Unexpected target ban state")
-
-
-async def verify_member_state(server, field, expected):
-    member = await fetch_target(server)
-    value = getattr(member, field)
-    if value != expected:
-        raise RuntimeError(f"Unexpected {field} after update")
-
-
-async def verify_timeout(server):
-    member = await fetch_target(server)
-    if member.timeout_until is None or member.timeout_until <= int(time.time()):
-        raise RuntimeError("Timeout was not applied")
+@commands.check(is_admin)
+async def unban(ctx: commands.Context, person: matador.User):
+    await management_server(ctx).unban(person.id)
+    await ctx.reply(f"Unbanned user {person.id}.")
 
 
 @bot.command()
-async def sdkmoderation(ctx: commands.Context):
-    """Test and restore the separate test bot's nickname and one-minute timeout."""
-    server = moderation_server(ctx)
-    results = []
-    async with _moderation_lock:
-        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
-        if ok:
-            original_nick = member.nick
-            test_nick = "sdk-test-" + uuid4().hex[:8]
-            try:
-                ok, _ = await probe(results, "nickname change", lambda: member.change_nickname(test_nick))
-                if ok:
-                    await probe(results, "verify nickname", lambda: verify_member_state(server, "nick", test_nick))
-            finally:
-                await probe(results, "restore nickname", lambda: member.change_nickname(original_nick))
-                await probe(results, "verify restored nickname", lambda: verify_member_state(server, "nick", original_nick))
-            if member.timeout_until is not None:
-                results.append("timeout: SKIP (target already has a timeout)")
-            else:
-                try:
-                    ok, _ = await probe(results, "timeout 1 minute", lambda: member.timeout(1))
-                    if ok:
-                        await probe(results, "verify timeout", lambda: verify_timeout(server))
-                finally:
-                    await probe(results, "clear timeout", member.clear_timeout)
-                    await probe(results, "verify cleared timeout", lambda: verify_member_state(server, "timeout_until", None))
-    await report(ctx, "Moderation test (nickname and timeout)", results)
+@commands.check(is_admin)
+async def timeout(ctx: commands.Context, person: matador.User, minutes: int):
+    if not 1 <= minutes <= 40320:
+        raise commands.BadArgument("Timeout must be between 1 and 40320 minutes")
+    await management_server(ctx).timeout(management_target(ctx, person), minutes)
+    await ctx.reply(f"Timed out user {person.id} for {minutes} minute(s).")
 
 
 @bot.command()
-async def sdkban(ctx: commands.Context, confirmation: str = ""):
-    """Ban the configured test bot, verify, and immediately attempt unban."""
-    server = moderation_server(ctx)
-    if confirmation != "confirm":
-        await ctx.reply("Use !sdkban confirm. This removes the test bot; re-invite it afterwards.")
-        return
-    results = []
-    async with _moderation_lock:
-        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
-        if ok:
-            ok, _ = await probe(results, "verify not already banned", lambda: verify_ban(server, False))
-            if ok:
-                try:
-                    ok, _ = await probe(results, "ban", member.ban)
-                    if ok:
-                        await probe(results, "verify banned member absent", lambda: verify_target_absent(server))
-                        await probe(results, "verify ban list", lambda: verify_ban(server, True))
-                finally:
-                    await probe(results, "unban", member.unban)
-                    await probe(results, "verify ban removed", lambda: verify_ban(server, False))
-    await report(ctx, "Ban/unban test (re-invite the test bot afterwards)", results)
+@commands.check(is_admin)
+async def untimeout(ctx: commands.Context, person: matador.User):
+    await management_server(ctx).clear_timeout(management_target(ctx, person))
+    await ctx.reply(f"Removed timeout from user {person.id}.")
 
 
 @bot.command()
-async def sdkunban(ctx: commands.Context, confirmation: str = ""):
-    """Recovery if the paired ban/unban probe was interrupted."""
-    server = moderation_server(ctx)
-    if confirmation != "confirm":
-        await ctx.reply("Use !sdkunban confirm for the configured target bot only.")
-        return
-    results = []
-    async with _moderation_lock:
-        ok, _ = await probe(results, "verify target ban", lambda: verify_ban(server, True))
-        if ok:
-            await probe(results, "unban", lambda: server.unban(TEST_TARGET_BOT_ID))
-            await probe(results, "verify ban removed", lambda: verify_ban(server, False))
-    await report(ctx, "Unban recovery test", results)
+@commands.check(is_admin)
+async def nick(ctx: commands.Context, person: matador.User, *, name: str):
+    await management_server(ctx).change_nickname(management_target(ctx, person), name)
+    await ctx.reply(f"Updated nickname for user {person.id}.")
 
 
 @bot.command()
-async def sdkkick(ctx: commands.Context, confirmation: str = ""):
-    """Kick only the configured separate test bot."""
-    server = moderation_server(ctx)
-    if confirmation != "confirm":
-        await ctx.reply("Use !sdkkick confirm. Re-invite the test bot afterwards.")
-        return
-    results = []
-    async with _moderation_lock:
-        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
-        if ok:
-            ok, _ = await probe(results, "kick", member.kick)
-            if ok:
-                await probe(results, "verify kicked member absent", lambda: verify_target_absent(server))
-    await report(ctx, "Kick test (re-invite the test bot afterwards)", results)
+@commands.check(is_admin)
+async def resetnick(ctx: commands.Context, person: matador.User):
+    await management_server(ctx).change_nickname(management_target(ctx, person), None)
+    await ctx.reply(f"Reset nickname for user {person.id}.")
+
+
+# ===== Channel and role management commands =====
+
+@bot.command()
+@commands.check(is_admin)
+async def category(ctx: commands.Context, *, name: str):
+    created = await management_server(ctx).create_category(name)
+    await ctx.reply(f"Created category (ID: {created.id}).")
+
+
+def category_id_for(server: matador.Server, value: str | None) -> str | None:
+    if value is None:
+        return None
+    id_ = matador.utils.snowflake(value)
+    channel = bot.get_channel(id_)
+    if channel is None or channel.server_id != server.id or channel.kind != matador.ChannelKind.category:
+        raise commands.BadArgument("Category must be visible in this server's cache")
+    return id_
+
+
+@bot.command()
+@commands.check(is_admin)
+async def textchannel(ctx: commands.Context, name: str, parent: str | None = None):
+    server = management_server(ctx)
+    channel = await server.create_text_channel(name, category=category_id_for(server, parent))
+    await ctx.reply(f"Created text channel {channel.mention}.")
+
+
+@bot.command()
+@commands.check(is_admin)
+async def voicechannel(ctx: commands.Context, name: str, parent: str | None = None):
+    server = management_server(ctx)
+    channel = await server.create_voice_channel(name, category=category_id_for(server, parent))
+    await ctx.reply(f"Created voice channel {channel.mention}.")
+
+
+@bot.command()
+@commands.check(is_admin)
+async def role(ctx: commands.Context, *, name: str):
+    # Explicitly create a role without any permissions.
+    created = await management_server(ctx).create_role(name, permissions=0)
+    await ctx.reply(f"Created role (ID: {created.id}).")
+
+
+def assignable_role(role: matador.Role) -> str:
+    # Only roles explicitly approved by the operator may be assigned or removed.
+    if role.id not in ASSIGNABLE_ROLES or role.id == ADMIN_SERVER:
+        raise commands.CheckFailure("Role is not in the configured assignable role list")
+    return role.id
+
+
+@bot.command()
+@commands.check(is_admin)
+async def addrole(ctx: commands.Context, person: matador.User, role: matador.Role):
+    await management_server(ctx).add_role(management_target(ctx, person), assignable_role(role))
+    await ctx.reply(f"Assigned role {role.id} to user {person.id}.")
+
+
+@bot.command()
+@commands.check(is_admin)
+async def removerole(ctx: commands.Context, person: matador.User, role: matador.Role):
+    await management_server(ctx).remove_role(management_target(ctx, person), assignable_role(role))
+    await ctx.reply(f"Removed role {role.id} from user {person.id}.")
 
 
 if __name__ == "__main__":
-    if bool(TEST_OPERATOR_ID) != bool(TEST_TARGET_BOT_ID):
-        raise SystemExit("Set both TEST_OPERATOR_ID and TEST_TARGET_BOT_ID, or leave both empty.")
-    if TEST_TARGET_BOT_ID and not TEST_SERVER_ID:
-        raise SystemExit("Moderation tests require TEST_SERVER_ID.")
-    if APP_ID and not TEST_SERVER_ID:
-        raise SystemExit("Set TEST_SERVER_ID if APP_ID is set. Set only TEST_SERVER_ID for prefix probes.")
-    if bot.auto_sync:
-        print(f"WARNING: Replaces all commands of this app in test server {TEST_SERVER_ID}.")
-        if input("Register test commands? [y/N] ").strip().lower() != "y":
-            raise SystemExit("Command registration cancelled.")
-    token = TOKEN or os.getenv("MATADOR_TOKEN") or getpass("Matador bot token: ")
-    bot.run(token)
-
+    if not TOKEN:
+        raise SystemExit("Set the MATADOR_TOKEN environment variable before starting the bot.")
+    if bool(ADMIN_SERVER) != bool(ADMIN_IDS):
+        raise SystemExit("Set MATADOR_ADMIN_SERVER and MATADOR_ADMIN_IDS together, or leave both unset.")
+    if SYNC_COMMANDS:
+        logger.info("Replacing this application's slash commands in scope: %s",
+                    COMMAND_SERVER or "global")
+    try:
+        bot.run(TOKEN)
+    except matador.HTTPException as exc:
+        log_error("startup", exc)
+        raise SystemExit(1) from None
