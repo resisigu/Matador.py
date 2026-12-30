@@ -72,6 +72,46 @@ class Member(User):
         return list(self.raw.get("roles") or [])
 
 
+    @property
+    def server_id(self) -> str | None:
+        value = self.raw.get("server_id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def nick(self) -> str | None:
+        return self.raw.get("nick") or None
+
+    @property
+    def timeout_until(self) -> int | None:
+        """Timeout expiry as a Unix timestamp in seconds, if provided."""
+        value = self.raw.get("quiet")
+        return int(value) if value else None
+
+    def _require_server_id(self) -> str:
+        server_id = self.server_id
+        if server_id is None:
+            raise ValueError("Member has no server ID; fetch it from a server first")
+        return server_id
+
+    async def change_nickname(self, nickname: str | None) -> None:
+        await self._client.change_nickname(self._require_server_id(), self.id, nickname)
+
+    async def timeout(self, minutes: int) -> None:
+        await self._client.timeout_member(self._require_server_id(), self.id, minutes)
+
+    async def clear_timeout(self) -> None:
+        await self.timeout(0)
+
+    async def kick(self) -> None:
+        await self._client.kick_member(self._require_server_id(), self.id)
+
+    async def ban(self) -> None:
+        await self._client.set_member_ban(self._require_server_id(), self.id)
+
+    async def unban(self) -> None:
+        await self._client.set_member_ban(self._require_server_id(), self.id, banned=False)
+
+
 class ChannelKind(str, Enum):
     """Experimental channel kinds reported by the community Bot SDK."""
     text = "text"
@@ -256,6 +296,15 @@ class Server(Model):
 
     async def unban(self, person: Any) -> None:
         await self._client.set_member_ban(self.id, person, banned=False)
+
+    async def change_nickname(self, person: Any, nickname: str | None) -> None:
+        await self._client.change_nickname(self.id, person, nickname)
+
+    async def timeout(self, person: Any, minutes: int) -> None:
+        await self._client.timeout_member(self.id, person, minutes)
+
+    async def clear_timeout(self, person: Any) -> None:
+        await self._client.clear_member_timeout(self.id, person)
 
     async def fetch_member(self, person: Any) -> Member:
         return await self._client.fetch_member(self.id, person)
