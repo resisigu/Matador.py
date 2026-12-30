@@ -1,6 +1,6 @@
 # Matador.py API guide
 
-This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.2.0 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
+This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.3.0 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
 
 ## Instantiate a client
 
@@ -56,11 +56,11 @@ channel = await client.create_channel(
 
 Permission values are Matador's masks and decimal strings on the wire. Verify the applicable masks and bot permission settings before deploying.
 Message sends and edits return a Message when the response contains a message object, or None on an empty successful response. The SDK honors the documented partial message edit behavior (omitted fields stay and empty lists clear). Supply `files=[file_id, ...]` as the **complete** file list when editing. Omitted file IDs are removed by Matador.
-`await client.upload_file(channel_id, "/path/file.png")` uses an **experimental** raw binary body. The docs identify the upload route and name query but not the body or response schema. Validate in a live test before relying on it; you can call `client.request()` with the confirmed encoding instead.
+`await client.upload_file(channel_id, "/path/file.png")` uses an **experimental** raw binary body. The docs identify the upload route and name query but not the body or response schema. A small text file upload and attachment message were verified with a live Bot token on 2026-12-30 JST; other file types and limits are not fully verified. You can call `client.request()` with the confirmed encoding instead.
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
-## Experimental community API helpers (0.2.0)
+## Experimental community API helpers (0.3.0)
 
 These routes and wire values are informed by the independent [Torero 1.9.1 SDK](https://docs.rs/torero/1.9.1/torero/). Category creation and nesting were observed in Matador's web UI; the Python helpers have been checked against a mock server, and category, role and moderation operations have also been verified using a live Bot token in a test server. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
 
@@ -80,6 +80,36 @@ if server is not None:
 - Moderation: `server.kick(person)`, `ban(person)`, `unban(person)`, `change_nickname(person, nickname)`, `timeout(person, minutes)`, `clear_timeout(person)`. These are explicit actions, not automatic moderation. The equivalent methods are available on a fetched Member without the person argument.
 - Nickname reset: pass `None` or an empty string. Timeout duration is in **minutes**, from 0 (clear) to 40320 (28 days); `Member.timeout_until` reflects the returned Unix expiry timestamp in seconds. Refetch the member after mutations to obtain a fresh snapshot. Member lookup requires the Server members setting in the developer portal; server permissions and role hierarchy still apply.
 - Message operations: `channel.history(before=...)` (one page; alternatively `after` or `around`), `channel.pins()`, `channel.trigger_typing()`, `message.pin()`, `unpin()`, `add_reaction(emoji)`, `remove_reaction(emoji)`, `delete()`.
+
+### Moderation request contracts
+
+The following contracts were verified with a dedicated Bot token on 2026-12-30 JST:
+
+| Operation | REST method and path | JSON body |
+| --- | --- | --- |
+| Nickname | `PATCH /api/v1/servers/{server}/members/{person}` | `{"nick":"New name"}` (empty string resets) |
+| Timeout | `PATCH /api/v1/servers/{server}/members/{person}` | `{"quiet":1}` (minutes; 0 clears) |
+| Kick | `DELETE /api/v1/servers/{server}/members/{person}` | none |
+| Ban | `PUT /api/v1/servers/{server}/bans/{person}` | `{}` (required; omission previously returned HTTP 415) |
+| Unban | `DELETE /api/v1/servers/{server}/bans/{person}` | none |
+
+```python
+member = await server.fetch_member(person_id)
+await member.change_nickname("Support")
+await member.change_nickname(None)
+await member.timeout(1)
+await member.clear_timeout()
+# member.ban(), member.unban(), member.kick() are explicit actions.
+member = await server.fetch_member(person_id)
+print(member.nick, member.timeout_until)
+```
+
+Low-level SDK helpers are `client.change_nickname(server, person, nickname)`,
+`client.timeout_member(server, person, minutes)`, `client.clear_member_timeout(server, person)`,
+`client.kick_member(server, person)` and `client.set_member_ban(server, person, banned=True/False)`.
+Unbanning a member does not rejoin the server; re-invite the bot afterwards.
+The test verified the new nickname, the returned timeout timestamp, the cleared fields, and ban list membership.
+See [manual tests](../tests/README.md) for repeatable probes.
 
 All requests use the existing Bot authorization transport; 403/404 errors are returned to the caller. The server remains the authority for access and feature availability.
 
@@ -205,4 +235,4 @@ The verifier checks a five-minute window, uses HMAC SHA-256 and constant-time co
 `await client.request("GET", "/api/v1/bot")` is the low-level escape hatch.
 It encodes JSON, maps API failures to `HTTPException` subclasses, and retries explicit 429 rejections using Retry-After or one second. It never automatically replays ambiguous failed writes after timeouts or 5xx. Server-side rate limits are documented as 1,000 bot requests per 20 seconds and 10 messages per channel per eight seconds; webhooks are limited to 30 posts per minute. No distributed/proactive rate limiter is included.
 
-The official page does not enumerate the full REST surface, gateway event set, full response schema, permission flags, or file upload encoding. The experimental helpers above are not official API guarantees. Voice streaming and undocumented gateway opcodes remain unsupported. Use the raw APIs for newly documented features. Live compatibility including model field names, suggestion events, OAuth response details and upload behavior remains to be verified before a stable release.
+The official page does not enumerate the full REST surface, gateway event set, full response schema, permission flags, or file upload encoding. The experimental helpers above are not official API guarantees. Voice streaming and undocumented gateway opcodes remain unsupported. Use the raw APIs for newly documented features. Some model field variants, suggestion events, OAuth response details, additional upload types and undocumented features remain to be verified. The successful live probes do not guarantee every API variant or future server behavior.
