@@ -62,7 +62,7 @@ Models expose `id` as a string and preserve `raw` as a dict. A user can be absen
 
 ## Experimental community API helpers (0.2.0)
 
-These routes and wire values are informed by the independent [Torero 1.9.1 SDK](https://docs.rs/torero/1.9.1/torero/). Category creation and nesting were observed in Matador's web UI; the new Python helpers have been checked against a mock server, **not a live Bot token**. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
+These routes and wire values are informed by the independent [Torero 1.9.1 SDK](https://docs.rs/torero/1.9.1/torero/). Category creation and nesting were observed in Matador's web UI; the Python helpers have been checked against a mock server, and category, role and moderation operations have also been verified using a live Bot token in a test server. A web-user operation does not establish that Bot credentials may perform it. Use a dedicated test server first, and respect the bot's permissions. Do not use account/session tokens with this library.
 
 ```python
 server = bot.get_server("123")
@@ -77,7 +77,8 @@ if server is not None:
 - `ChannelKind`: text, voice, category, announcement, forum, stage. Use `create_channel(name, kind=matador.ChannelKind.forum)` on a Server for other kinds. Category IDs can be used as `parent_id`. `channel.category` and `server.categories` rely on the local cache.
 - Channel operations: `set_topic(topic)`, `delete()`, `set_overwrite(PermissionOverwrite(...))`, `delete_overwrite(target)`. Category/channel rename is supported by `rename(name)`; channel reorder is not implemented.
 - Role operations: `server.create_role(name, permissions=0)`, `rename_role(role, name)`, `delete_role(role)`, `add_role(person, role)`, `remove_role(person, role)`. Also `role.edit(...)`, `server.edit_role(role, ...)`, and `server.reorder_roles(roles)`. Permission masks are Matador's unsigned 64-bit values.
-- Moderation: `server.kick(person)`, `ban(person)`, `unban(person)`. These are explicit actions, not automatic moderation.
+- Moderation: `server.kick(person)`, `ban(person)`, `unban(person)`, `change_nickname(person, nickname)`, `timeout(person, minutes)`, `clear_timeout(person)`. These are explicit actions, not automatic moderation. The equivalent methods are available on a fetched Member without the person argument.
+- Nickname reset: pass `None` or an empty string. Timeout duration is in **minutes**, from 0 (clear) to 40320 (28 days); `Member.timeout_until` reflects the returned Unix expiry timestamp in seconds. Refetch the member after mutations to obtain a fresh snapshot. Member lookup requires the Server members setting in the developer portal; server permissions and role hierarchy still apply.
 - Message operations: `channel.history(before=...)` (one page; alternatively `after` or `around`), `channel.pins()`, `channel.trigger_typing()`, `message.pin()`, `unpin()`, `add_reaction(emoji)`, `remove_reaction(emoji)`, `delete()`.
 
 All requests use the existing Bot authorization transport; 403/404 errors are returned to the caller. The server remains the authority for access and feature availability.
