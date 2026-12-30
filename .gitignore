@@ -14,3 +14,4 @@ dist/
 
 # Local live bot credentials
 tests/live_bot.local.py
+tests/live_audit.local.py
