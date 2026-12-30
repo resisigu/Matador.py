@@ -142,3 +142,17 @@ Pull the latest code, then run `python tests/live_audit.py` and enter the Bot to
 Nickname/timeout/Ban cleanup is attempted even when an API request or verification fails. Inspect the individual results; interruption or a failed cleanup may require manual recovery. The moderation commands refuse other servers, operators, human targets and the testing bot itself (the unban recovery command checks the configured target's ban). No moderation happens on startup.
 
 Run all probes only in a dedicated private test server. Role ordering, other channel kinds, OAuth, webhooks, reconnects and effective inherited permissions need separate targeted tests or fixtures. Passing these probes does not establish that all SDK functions work.
+
+
+### 0.3.1 verified permission events
+
+`test_permissions.py` covers server-role permission resolution and
+owner/admin/moderator distinctions, wrong server/channel and identity,
+missing evidence, role revocation, membership races, disconnects, typed
+events and the prefix/slash check decorators.
+
+A dedicated live Bot-authenticated test verified the real member response,
+owner and bot Administrator status, temporary role mask 0 → 1 → 0,
+role membership add/remove, channel creation, overwrite updates and cleanup.
+The real peer target was a test Bot; human non-owner command authorization
+is covered by fixtures. No credentials or live server IDs are included.

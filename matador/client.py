@@ -14,11 +14,12 @@ from typing import Any
 
 import aiohttp
 
-from .errors import InvalidData
+from .errors import InvalidData, MatadorException, PermissionUnavailable, HTTPException
 from .gateway import Gateway
 from .http import DEFAULT_URL, HTTPClient, segment
 from .models import Channel, ChannelKind, Interaction, Member, Message, Role, Server, User
-from .permissions import PermissionOverwrite, permission_mask
+from .permissions import MemberPermissions, PermissionOverwrite, permission_mask
+from ._permission_state import ServerPermissionState
 from .ui import message_payload, serialize
 from .utils import snowflake
 
@@ -71,6 +72,12 @@ class Client:
         self.ready_data: Any = None
         self._channels: dict[str, Channel] = {}
         self._servers: dict[str, Server] = {}
+        self._members: dict[str, dict[str, Member]] = {}
+        # Permission evidence is immutable and separate from mutable public
+        # model.raw values. Only trusted complete gateway payloads populate it.
+        self._permission_states: dict[str, ServerPermissionState] = {}
+        self._permission_revisions: dict[str, int] = {}
+        self._permission_pending: dict[str, int] = {}
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> Client:
@@ -89,6 +96,218 @@ class Client:
 
     def get_server(self, server_id: Any) -> Server | None:
         return self._servers.get(snowflake(server_id))
+
+    def get_member(self, server: Any, person: Any) -> Member | None:
+        """Best-effort gateway member cache. Never an authorization source."""
+        return self._members.get(snowflake(server), {}).get(snowflake(person))
+
+    def get_role(self, server: Any, role: Any) -> Role | None:
+        model = self.get_server(server)
+        return model.get_role(role) if model is not None else None
+
+    def get_server_for_channel(self, channel: Any, *, server: Any = None) -> Server | None:
+        """Return a gateway-verified server/channel pair, or None.
+
+        This proves scope, not that a member can view/send in that channel.
+        """
+        if not self.is_ready():
+            return None
+        try:
+            cid = snowflake(channel)
+            cached = self.get_channel(cid)
+            guild = cached.server_id if cached else None
+            if guild is None or (server is not None and guild != snowflake(server)):
+                return None
+            state = self._permission_states.get(guild)
+            if state is None or cid not in state.channels:
+                return None
+            return self.get_server(guild)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    async def fetch_member_permissions(self, server: Any, person: Any, *,
+                                       channel: Any = None, timeout: float = 8) -> MemberPermissions:
+        """Resolve current server permissions using Bot GET member + live gateway roles.
+
+        No cached member can authorize a request. Channel, if supplied, is a
+        server-scope check, NOT channel-effective permission resolution.
+        Missing data, disconnects, HTTP failures or races fail closed.
+        """
+        guild, uid = snowflake(server), snowflake(person)
+        cid = snowflake(channel) if channel is not None else None
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+        # Retry once if a relevant gateway event races the REST read.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        for _ in range(2):
+            state = self._permission_states.get(guild)
+            rev = self._permission_revisions.get(guild, 0)
+            if (not self.is_ready() or state is None or self._permission_pending.get(guild)
+                    or (cid is not None and cid not in state.channels)):
+                break
+            try:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                member = await asyncio.wait_for(self.fetch_member(guild, uid), remaining)
+                if (not self.is_ready() or self._permission_states.get(guild) is not state
+                        or self._permission_revisions.get(guild, 0) != rev
+                        or self._permission_pending.get(guild)):
+                    continue
+                return state.resolve(member, uid)
+            except (MatadorException, aiohttp.ClientError, OSError, asyncio.TimeoutError,
+                    AttributeError, KeyError, TypeError, ValueError):
+                break
+        raise PermissionUnavailable("Current member permissions could not be verified")
+
+    async def fetch_actor_permissions(self, channel: Any, person: Any, *,
+                                      server: Any = None, timeout: float = 8) -> MemberPermissions:
+        """Resolve permissions only in a verified gateway server channel."""
+        model = self.get_server_for_channel(channel, server=server)
+        if model is None:
+            raise PermissionUnavailable("Current server/channel scope could not be verified")
+        return await self.fetch_member_permissions(model.id, person, channel=channel, timeout=timeout)
+
+    async def _role_write(self, guild: str, action: Coroutine, confirmed: Callable) -> Any:
+        """Do not authorize from a pre-write role table while a mutation is in flight."""
+        self._permission_pending[guild] = self._permission_pending.get(guild, 0) + 1
+        self._bump_permission_revision(guild)
+        try:
+            result = await action
+            state = self._permission_states.get(guild)
+            if state is not None:
+                try:
+                    valid = confirmed(state, result)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    self._invalidate_permissions(guild)
+            return result
+        except BaseException as exc:
+            # A rejected request cannot change roles; a lost/ambiguous reply can.
+            if not isinstance(exc, HTTPException) or exc.status >= 500 or exc.status == 408:
+                self._invalidate_permissions(guild)
+            raise
+        finally:
+            count = self._permission_pending[guild] - 1
+            if count:
+                self._permission_pending[guild] = count
+            else:
+                self._permission_pending.pop(guild, None)
+            self._bump_permission_revision(guild)
+
+    async def _membership_write(self, guild: str, user: str, action: Coroutine) -> Any:
+        self._permission_pending[guild] = self._permission_pending.get(guild, 0) + 1
+        self._bump_permission_revision(guild)
+        before = self.get_member(guild,user)
+        try:
+            return await action
+        finally:
+            # Do not retain stale cached membership if no update arrived.
+            if self.get_member(guild,user) is before:
+                self._members.get(guild, {}).pop(user, None)
+            count = self._permission_pending[guild] - 1
+            if count:
+                self._permission_pending[guild] = count
+            else:
+                self._permission_pending.pop(guild, None)
+            self._bump_permission_revision(guild)
+
+    def _bump_permission_revision(self, guild: str) -> None:
+        self._permission_revisions[guild] = self._permission_revisions.get(guild, 0) + 1
+
+    def _invalidate_permissions(self, guild: str | None = None) -> None:
+        if guild is None:
+            self._permission_states.clear()
+            self._permission_revisions.clear()
+        else:
+            self._permission_states.pop(guild, None)
+            self._bump_permission_revision(guild)
+
+    def _cache_member(self, guild: str, row: Any) -> Member:
+        if not isinstance(row, dict) or not isinstance(row.get("user"), dict):
+            raise InvalidData("Missing member identity")
+        if row.get("server_id") is not None and snowflake(row["server_id"]) != guild:
+            raise InvalidData("Member belongs to another server")
+        model = Member(self, {**row, "server_id": guild})
+        self._members.setdefault(guild, {})[model.id] = model
+        return model
+
+    def _apply_server_snapshot(self, data: Any, *, ready: bool = False) -> tuple[Server | None, Server | None]:
+        guild = snowflake(data["id"])
+        before = self._servers.get(guild)
+        try:
+            state = ServerPermissionState.from_server(data)
+            # A channel ID must never be attributed to two servers.
+            if any(state.channels & other.channels for sid, other in self._permission_states.items() if sid != guild):
+                self._invalidate_permissions()
+                raise ValueError("Conflicting channel scope")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            state = None
+        if state is None:
+            self._invalidate_permissions(guild)
+            if not ready:
+                # An incomplete update is not a patch for permissions.
+                return before, None
+        else:
+            self._permission_states[guild] = state
+            self._bump_permission_revision(guild)
+        server = Server(self, data)
+        channels = {}
+        for row in _objects(data.get("channels")):
+            try:
+                channel = Channel(self, {"server_id": guild, **row})
+                if channel.server_id != guild:
+                    continue
+                channels[channel.id] = channel
+            except (KeyError, TypeError, ValueError):
+                continue
+        self._channels = {cid: ch for cid, ch in self._channels.items() if ch.server_id != guild}
+        self._channels.update(channels)
+        self._servers[guild] = server
+        # Live SERVER_UPDATE has members=[] even when the server has members.
+        # Preserve the roster on that event; only READY seeds it.
+        if ready:
+            self._members[guild] = {}
+            rows = data.get("members")
+            if isinstance(rows, list):
+                for row in rows:
+                    try:
+                        self._cache_member(guild, row)
+                    except (InvalidData, KeyError, TypeError, ValueError):
+                        continue
+        return before, server
+
+    def _apply_channel_event(self, kind: str, data: Any) -> Channel | None:
+        guild, cid = snowflake(data["server_id"]), snowflake(data["id"])
+        server = self.get_server(guild)
+        if server is None:
+            return None
+        before = self._channels.get(cid)
+        if before is not None and before.server_id != guild:
+            self._invalidate_permissions()
+            return None
+        state = self._permission_states.get(guild)
+        if kind == "CHANNEL_CREATE":
+            if not isinstance(data.get("overwrites"), list):
+                self._invalidate_permissions(guild)
+                return None
+            channel = Channel(self, data)
+            self._channels[cid] = channel
+        else:
+            channel = before
+            self._channels.pop(cid, None)
+        rows = server.raw.get("channels")
+        if isinstance(rows, list):
+            rows = [r for r in rows if isinstance(r, dict) and str(r.get("id")) != cid]
+            if kind == "CHANNEL_CREATE":
+                rows.append(dict(data))
+            server.raw["channels"] = rows
+        if state is not None:
+            self._permission_states[guild] = state.with_channel(cid, kind == "CHANNEL_CREATE")
+        self._bump_permission_revision(guild)
+        return channel
 
     def is_ready(self) -> bool:
         return self._ready.is_set()
@@ -209,7 +428,7 @@ class Client:
                 pass
 
     async def _handle_gateway(self, kind: str, data: Any) -> None:
-        self.dispatch("raw_event", kind, data)
+        wire_kind = kind
         kind = _wire_event_name(kind)
         if re.fullmatch(r"[A-Z0-9_]{1,80}", kind):
             self.gateway_event_counts[kind] += 1
@@ -217,35 +436,103 @@ class Client:
         if kind == "READY":
             self.ready_data = data
             self._read_identity(data)
+            self._ready.clear()
             self._channels.clear()
             self._servers.clear()
+            self._members.clear()
+            self._invalidate_permissions()
             if isinstance(data, dict):
                 for info in _objects(data.get("servers")):
                     try:
-                        server = Server(self, info)
-                        self._servers[server.id] = server
-                        for ch in _objects(info.get("channels")):
-                            channel = Channel(self, {"server_id": server.id, **ch})
-                            self._channels[channel.id] = channel
-                    except (ValueError, TypeError):
+                        self._apply_server_snapshot(info, ready=True)
+                    except (InvalidData, KeyError, ValueError, TypeError):
                         continue
                 for info in _objects(data.get("channels")):
                     try:
                         channel = Channel(self, info)
-                        self._channels[channel.id] = channel
-                    except (ValueError, TypeError):
+                        if channel.id not in self._channels:
+                            self._channels[channel.id] = channel
+                    except (KeyError, ValueError, TypeError):
                         continue
                 for info in _objects(data.get("dms")):
                     try:
                         channel = Channel(self, info)
-                        self._channels[channel.id] = channel
-                    except (ValueError, TypeError):
+                        if channel.id not in self._channels:
+                            self._channels[channel.id] = channel
+                    except (KeyError, ValueError, TypeError):
                         continue
             self._debug(f"ready: app_id={self.app_id}, bot_user={self.user.id if self.user else None}, "
                         f"servers={len(self._servers)}, channels={len(self._channels)}")
             self._ready.set()
+            self.dispatch("raw_event", wire_kind, data)
             self.dispatch("ready")
             return
+        # Apply authorization-critical events synchronously before raw listeners
+        # or wait_for predicates run. Preserve old raw event signatures.
+        typed_event = None
+        if kind == "SERVER_UPDATE":
+            try:
+                before, after = self._apply_server_snapshot(data)
+                if after is not None:
+                    typed_event = ("server_updated", before, after)
+            except (AttributeError, InvalidData, KeyError, TypeError, ValueError):
+                self._invalidate_permissions()
+        elif kind == "MEMBER_UPDATE":
+            try:
+                guild = snowflake(data["server_id"])
+                if self.get_server(guild) is not None:
+                    self._bump_permission_revision(guild)
+                    member = self._cache_member(guild, data["member"])
+                    typed_event = ("member_updated", member)
+            except (AttributeError, InvalidData, KeyError, TypeError, ValueError):
+                # A malformed event cannot be used to refresh cached members.
+                self._members.clear()
+                self._invalidate_permissions()
+        elif kind in ("CHANNEL_CREATE", "CHANNEL_DELETE"):
+            # Live guild create/delete payloads have server_id. DMs are not
+            # permission snapshots and do not affect server authorization.
+            try:
+                if isinstance(data, dict) and data.get("server_id") is not None:
+                    channel = self._apply_channel_event(kind, data)
+                    if channel is not None:
+                        typed_event = ("channel_created" if kind == "CHANNEL_CREATE" else "channel_deleted", channel)
+                elif isinstance(data, dict) and data.get("id") is not None:
+                    channel = self.get_channel(data["id"])
+                    if channel is not None and channel.server_id is not None:
+                        self._invalidate_permissions(channel.server_id)
+            except (AttributeError, InvalidData, KeyError, TypeError, ValueError):
+                self._invalidate_permissions()
+        elif kind in ("SERVER_DELETE", "SERVER_LEAVE", "SERVER_REMOVE"):
+            # Unverified aliases: only use to invalidate, not authorize.
+            try:
+                guild = snowflake(data.get("server_id") or data["id"])
+                self._invalidate_permissions(guild)
+                self._servers.pop(guild, None)
+                self._members.pop(guild, None)
+                self._channels = {cid: ch for cid, ch in self._channels.items() if ch.server_id != guild}
+            except (AttributeError, KeyError, TypeError, ValueError):
+                self._invalidate_permissions()
+        elif kind in ("ROLE_UPDATE", "ROLE_CREATE", "ROLE_DELETE", "SERVER_ROLE_UPDATE",
+                      "SERVER_ROLE_CREATE", "SERVER_ROLE_DELETE", "CHANNEL_UPDATE"):
+            # Other possible partial events have no verified complete role
+            # contract. Never keep granting access from the previous table.
+            try:
+                guild = snowflake(data["server_id"])
+                self._invalidate_permissions(guild)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                self._invalidate_permissions()
+        elif kind in ("MEMBER_JOIN", "MEMBER_LEAVE", "MEMBER_ADD", "MEMBER_REMOVE",
+                      "SERVER_MEMBER_JOIN", "SERVER_MEMBER_LEAVE", "SERVER_MEMBER_UPDATE"):
+            try:
+                guild = snowflake(data["server_id"])
+                if self.get_server(guild) is not None:
+                    self._bump_permission_revision(guild)
+                    self._members.pop(guild, None)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                self._invalidate_permissions()
+        self.dispatch("raw_event", wire_kind, data)
+        if typed_event is not None:
+            self.dispatch(typed_event[0], *typed_event[1:])
         if kind in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
             if not isinstance(data, dict):
                 self._debug("message ignored: payload is not an object")
@@ -426,6 +713,9 @@ class Client:
             payload["overwrites"] = serialize(overwrites)
         data = await self.request("POST", f"/api/v1/servers/{server_id}/channels", json=payload)
         channel = self._created_resource(Channel, data, {"server_id": server_id, **payload})
+        cached = self.get_channel(channel.id)
+        if cached is not None and cached.server_id == server_id and "overwrites" in cached.raw:
+            return cached
         self._channels[channel.id] = channel
         return channel
 
@@ -470,7 +760,11 @@ class Client:
     async def delete_channel(self, channel: Any) -> None:
         channel_id = snowflake(channel)
         await self.request("DELETE", f"/api/v1/channels/{channel_id}")
-        self._channels.pop(channel_id, None)
+        model = self._channels.pop(channel_id, None)
+        if model is not None and model.server_id in self._permission_states:
+            guild = model.server_id
+            self._permission_states[guild] = self._permission_states[guild].with_channel(channel_id, False)
+            self._bump_permission_revision(guild)
 
     async def set_channel_overwrite(self, channel: Any, overwrite: PermissionOverwrite) -> None:
         data = overwrite.to_dict()
@@ -521,8 +815,9 @@ class Client:
     async def create_role(self, server: Any, name: str, *, permissions: int | str = 0) -> Role:
         server_id = snowflake(server)
         mask = permission_mask(permissions)
-        data = await self.request("POST", f"/api/v1/servers/{server_id}/roles",
-                                  json={"name": name, "permissions": mask})
+        data = await self._role_write(server_id,
+            self.request("POST", f"/api/v1/servers/{server_id}/roles", json={"name": name, "permissions": mask}),
+            lambda state, result: state.role_mask(snowflake(result["id"] if isinstance(result, dict) else result)) == int(mask))
         return self._created_resource(Role, data, {"server_id": server_id, "name": name, "permissions": mask})
 
     async def edit_role(self, server: Any, role: Any, *, name: str | None = None,
@@ -546,7 +841,12 @@ class Client:
                 payload[key] = value
         if not payload:
             raise ValueError("Supply at least one role field to edit")
-        await self.request("PATCH", f"/api/v1/servers/{server_id}/roles/{role_id}", json=payload)
+        action = self.request("PATCH", f"/api/v1/servers/{server_id}/roles/{role_id}", json=payload)
+        if permissions is not None:
+            await self._role_write(server_id, action,
+                                   lambda state, _: state.role_mask(role_id) == int(payload["permissions"]))
+        else:
+            await action
         if isinstance(role, Role):
             role.raw.update(payload)
 
@@ -561,24 +861,39 @@ class Client:
         ids = [snowflake(role) for role in roles]
         if not ids or len(ids) != len(set(ids)):
             raise ValueError("Supply a nonempty order of distinct role IDs")
-        await self.request("PUT", f"/api/v1/servers/{server_id}/roles", json=ids)
+        await self._role_write(server_id,
+            self.request("PUT", f"/api/v1/servers/{server_id}/roles", json=ids),
+            lambda state, _: [rid for rid, _, _ in state.roles if rid in ids] == ids)
 
     async def delete_role(self, server: Any, role: Any) -> None:
-        await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/roles/{snowflake(role)}")
+        guild, rid = snowflake(server), snowflake(role)
+        if isinstance(role, Role) and role.server_id not in (None, guild):
+            raise ValueError("Role belongs to another server")
+        await self._role_write(guild, self.request("DELETE", f"/api/v1/servers/{guild}/roles/{rid}"),
+                               lambda state, _: state.role_mask(rid) is None)
 
     async def set_member_role(self, server: Any, person: Any, role: Any, *, added: bool = True) -> None:
-        await self.request("PUT" if added else "DELETE",
-                           f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}/roles/{snowflake(role)}")
+        guild, uid, rid = snowflake(server), snowflake(person), snowflake(role)
+        if isinstance(role, Role) and role.server_id not in (None, guild):
+            raise ValueError("Role belongs to another server")
+        if isinstance(person, Member) and person.server_id not in (None, guild):
+            raise ValueError("Member belongs to another server")
+        await self._membership_write(guild, uid, self.request("PUT" if added else "DELETE",
+                           f"/api/v1/servers/{guild}/members/{uid}/roles/{rid}"))
 
     async def kick_member(self, server: Any, person: Any) -> None:
-        await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}")
+        guild, uid = snowflake(server), snowflake(person)
+        if isinstance(person, Member) and person.server_id not in (None, guild):
+            raise ValueError("Member belongs to another server")
+        await self._membership_write(guild, uid, self.request("DELETE", f"/api/v1/servers/{guild}/members/{uid}"))
 
     async def set_member_ban(self, server: Any, person: Any, *, banned: bool = True) -> None:
-        path = f"/api/v1/servers/{snowflake(server)}/bans/{snowflake(person)}"
-        if banned:
-            await self.request("PUT", path, json={})
-        else:
-            await self.request("DELETE", path)
+        guild, uid = snowflake(server), snowflake(person)
+        if isinstance(person, Member) and person.server_id not in (None, guild):
+            raise ValueError("Member belongs to another server")
+        path = f"/api/v1/servers/{guild}/bans/{uid}"
+        action = self.request("PUT", path, json={}) if banned else self.request("DELETE", path)
+        await self._membership_write(guild, uid, action)
 
     async def change_nickname(self, server: Any, person: Any, nickname: str | None) -> None:
         """Change a member's server nickname; None or an empty string clears it."""
@@ -602,7 +917,10 @@ class Client:
     async def fetch_member(self, server: Any, person: Any) -> Member:
         server_id, person_id = snowflake(server), snowflake(person)
         data = await self.request("GET", f"/api/v1/servers/{server_id}/members/{person_id}")
-        return self._model(Member, data, {"id": person_id, "server_id": server_id})
+        member = self._model(Member, data, {"id": person_id, "server_id": server_id})
+        if member.id != person_id or member.server_id != server_id:
+            raise InvalidData("Member response has an unexpected identity or server")
+        return member
 
     async def replace_commands(self, commands: list[Any], *, server_id: Any = None,
                                app_id: Any = None) -> Any:

@@ -46,6 +46,10 @@ class InvalidData(MatadorException):
     pass
 
 
+class PermissionUnavailable(MatadorException):
+    """Current, scoped membership/permission evidence could not be verified."""
+
+
 class InteractionResponded(MatadorException):
     pass
 

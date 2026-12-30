@@ -4,7 +4,7 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.3.0 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
+**Status:** 0.3.1 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
 Gateway authentication, prefix/slash commands, interaction responses, messages, file upload, category/channel operations, role operations and moderation have been exercised with Bot credentials in a dedicated test server. Some API variants still have only mock coverage; live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
@@ -81,7 +81,7 @@ If no message event appears, check the bot's channel visibility first. Message c
 | API | Implementation |
 | --- | --- |
 | Bot login | `Client.login()`, Bot authorization header |
-| Gateway | Async WebSocket, READY, reconnect/backoff, raw events, sharding parameters |
+| Gateway | Async WebSocket, READY, reconnect/backoff, live role/member/channel caches, raw and typed events, sharding parameters |
 | Events | `@bot.event`, `@bot.listen()`, `wait_for()` |
 | Text commands | `@bot.command()`, aliases, typed arguments, checks |
 | Application commands | `@bot.slash_command()`, text/number/flag/person/channel/role options, context commands |
@@ -100,6 +100,56 @@ The 0.3.0 SDK includes experimental category and server-management helpers, base
 | Channels and categories | `create_category`, `create_text_channel`, `create_voice_channel`, `ChannelKind`, rename, topic, deletion and named permission overwrites |
 | Messages | One-page history, pins, reactions, typing and deletion |
 | Roles and moderation | Create, edit permissions/hoist/mentionability, reorder, delete and assign roles; kick, ban, unban, nickname changes and timeouts |
+
+### Server permissions and administrator checks (0.3.1)
+
+```python
+import matador
+from matador.ext import commands
+
+bot = commands.Bot(command_prefix="!")
+
+@bot.command()
+@commands.is_administrator()
+async def admin(ctx: commands.Context):
+    await ctx.reply("Verified server administrator")
+
+@bot.slash_command(name="configure", about="Administrator-only setup")
+@commands.has_permissions(administrator=True)
+async def configure(interaction: matador.Interaction):
+    await interaction.reply("Administrator confirmed", private=True)
+```
+
+The same decorators work on prefix commands, application commands and components.
+Use `@commands.has_permissions(ban_members=True)` for a specific server-level
+permission, `@commands.is_server_owner()` for owner-only actions, and
+`@commands.has_bot_permissions(manage_roles=True)` to check the bot's own
+permissions independently.
+
+```python
+snapshot = await server.fetch_member_permissions(user_id)
+print(snapshot.is_owner, snapshot.is_administrator)
+print(snapshot.has(matador.Permissions.BAN_MEMBERS))
+print(snapshot.top_role_position)
+```
+
+Administrator/owner recognition uses the native Matador Administrator bit,
+verified membership, and the current gateway role table (including Everyone).
+Enable **Server members** in Developer Portal. The SDK denies checks when
+permissions cannot be verified. No manual administrator ID list is required.
+`MemberPermissions.permissions` is the raw role-mask union; `has()` applies the
+owner/administrator override for known server-level flags.
+
+**Live events:** `SERVER_UPDATE` refreshes the role and channel table,
+`MEMBER_UPDATE` refreshes the member cache, and
+`CHANNEL_CREATE` / `CHANNEL_DELETE` update the channel index. Existing raw-event
+handlers remain compatible. Optional typed handlers are `on_server_updated(before, after)`,
+`on_member_updated(member)`, `on_channel_created(channel)`, and
+`on_channel_deleted(channel)`.
+
+Server permission checks do not resolve channel/category-effective rights,
+timeout state, or every API moderation restriction. The platform remains
+authoritative. See the [permission guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md#server-permissions-and-live-events-031).
 
 ### Category and role permissions (experimental)
 

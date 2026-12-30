@@ -6,8 +6,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping, TYPE_CHECKING
 
-from .errors import InteractionResponded, InvalidData
-from .permissions import PermissionOverwrite, Permissions, permission_mask
+from .errors import InteractionResponded, InvalidData, PermissionUnavailable
+from .permissions import MemberPermissions, PermissionOverwrite, Permissions, permission_mask
 from .ui import message_payload, serialize
 from .utils import channel_mention, mention, role_mention, snowflake
 
@@ -92,6 +92,10 @@ class Member(User):
         if server_id is None:
             raise ValueError("Member has no server ID; fetch it from a server first")
         return server_id
+
+    async def fetch_permissions(self, *, channel: Any = None) -> MemberPermissions:
+        """Fetch fresh member permissions from the current gateway role table."""
+        return await self._client.fetch_member_permissions(self._require_server_id(), self.id, channel=channel)
 
     async def change_nickname(self, nickname: str | None) -> None:
         await self._client.change_nickname(self._require_server_id(), self.id, nickname)
@@ -188,6 +192,24 @@ class Channel(Model):
     def category(self) -> Channel | None:
         return self._client.get_channel(self.parent_id) if self.parent_id is not None else None
 
+    @property
+    def permission_overwrites(self) -> list[PermissionOverwrite] | None:
+        """Explicit channel/category overwrites; None when unavailable."""
+        rows = self.raw.get("overwrites")
+        if rows is None:
+            return None
+        if not isinstance(rows, list):
+            raise InvalidData("Invalid channel overwrites")
+        result = []
+        try:
+            for row in rows:
+                overwrite = PermissionOverwrite(row["target"], row["member"], row["allow"], row["deny"])
+                overwrite.to_dict()  # reject malformed/overlapping masks
+                result.append(overwrite)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidData("Invalid channel overwrite") from exc
+        return result
+
     async def history(self, **kwargs: Any) -> list[Message]:
         return await self._client.fetch_messages(self.id, **kwargs)
 
@@ -236,6 +258,31 @@ class Channel(Model):
 
 
 class Server(Model):
+    @property
+    def owner_id(self) -> str | None:
+        value = self.raw.get("owner_id")
+        return snowflake(value) if value is not None else None
+
+    @property
+    def roles(self) -> list[Role]:
+        """Role models from this server snapshot; not an authorization check."""
+        rows = self.raw.get("roles")
+        if not isinstance(rows, list):
+            return []
+        return [Role(self._client, {**row, "server_id": self.id})
+                for row in rows if isinstance(row, dict) and "id" in row]
+
+    def get_role(self, role: Any) -> Role | None:
+        rid = snowflake(role)
+        return next((r for r in self.roles if r.id == rid), None)
+
+    def get_member(self, person: Any) -> Member | None:
+        """Best-effort gateway membership cache; never use for authorization."""
+        return self._client.get_member(self.id, person)
+
+    async def fetch_member_permissions(self, person: Any, *, channel: Any = None) -> MemberPermissions:
+        return await self._client.fetch_member_permissions(self.id, person, channel=channel)
+
     @property
     def name(self) -> str:
         return str(self.raw.get("name") or "")
@@ -356,6 +403,13 @@ class Message(Model):
         value = self.raw.get("server_id") or self.channel.server_id
         return self._client.get_server(value) if value is not None else None
 
+    async def fetch_author_permissions(self) -> MemberPermissions:
+        user = self.author
+        if user is None:
+            raise PermissionUnavailable("Message author identity is unavailable")
+        return await self._client.fetch_actor_permissions(self.channel_id, user.id,
+                                                          server=self.raw.get("server_id"))
+
     async def reply(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.channel.send(content, reply_to=self.id, **kwargs)
 
@@ -422,6 +476,12 @@ class Interaction(Model):
         if value is None and isinstance(self.raw.get("server"), Mapping):
             value = self.raw["server"].get("id")
         return snowflake(value) if value is not None else None
+
+    async def fetch_permissions(self) -> MemberPermissions:
+        user, channel_id = self.user, self.channel_id
+        if user is None or channel_id is None:
+            raise PermissionUnavailable("Interaction identity or server channel is unavailable")
+        return await self._client.fetch_actor_permissions(channel_id, user.id, server=self.server_id)
 
     @property
     def options(self) -> dict[str, Any]:

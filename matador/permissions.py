@@ -112,3 +112,50 @@ class PermissionOverwrite:
             raise TypeError("member must be a bool")
         return {"target": snowflake(self.target), "member": self.member,
                 "allow": allow, "deny": deny}
+
+
+@dataclass(frozen=True)
+class MemberPermissions:
+    """Verified server-role snapshot, not channel-effective access or an API ACL.
+
+    `permissions` is the raw union of Everyone and assigned role masks. Use
+    `has()` for the owner/Administrator override and re-fetch after awaits or
+    before a sensitive write. A snapshot is not a permanent authorization.
+    """
+
+    server_id: str
+    user_id: str
+    owner_id: str
+    role_ids: frozenset[str]
+    permissions: Permissions
+    top_role_position: int
+    bot: bool
+
+    @property
+    def is_owner(self) -> bool:
+        return self.user_id == self.owner_id
+
+    @property
+    def is_administrator(self) -> bool:
+        return self.is_owner or self.permissions.contains(Permissions.ADMINISTRATOR)
+
+    def has(self, required: int | str) -> bool:
+        """Check a server-level bit mask, including owner/Administrator bypass.
+
+        Unknown bits are never implicitly granted by the Administrator flag.
+        Category/channel overrides, timeout and endpoint restrictions are not
+        resolved by this method.
+        """
+        requested = int(permission_mask(required))
+        known = 0
+        for flag in Permissions:
+            known |= int(flag)
+        effective = int(self.permissions) | (known if self.is_administrator else 0)
+        return effective & requested == requested
+
+    def outranks(self, other: "MemberPermissions") -> bool:
+        """Conservative rank comparison; not a grant of moderation permissions."""
+        if (not isinstance(other, MemberPermissions) or self.server_id != other.server_id or
+                self.owner_id != other.owner_id or self.user_id == other.user_id or other.is_owner):
+            return False
+        return self.is_owner or self.top_role_position > other.top_role_position

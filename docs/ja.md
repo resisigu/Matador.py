@@ -124,4 +124,43 @@ await category.set_permissions("ユーザーIDを数字に置き換える", memb
 
 詳細は [APIガイド](guide.md) と [サンプル](../examples/) を参照してください。
 
-**注意:** 0.3.0は通常リリース向けのバージョンですが、引き続き開発中です。未公開仕様のAPIは実験的機能であり、すべてのオプションや将来の互換性を保証するものではありません。PyPIの公開状況はパッケージページで確認してください。
+**注意:** 0.3.1は通常リリース向けのバージョンですが、引き続き開発中です。未公開仕様のAPIは実験的機能であり、すべてのオプションや将来の互換性を保証するものではありません。PyPIの公開状況はパッケージページで確認してください。
+
+
+## 0.3.1: サーバー権限判定・リアルタイムイベント
+
+開発者ポータルの **Server members** をONにしてください。サーバーの所有者と
+Administrator権限付きロールを実際のBot API・Gatewayから判定します。IDの手動登録は不要です。
+
+```python
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def config(ctx: commands.Context):
+    await ctx.reply("管理者です")
+
+@bot.slash_command(name="settings", about="Admin settings")
+@commands.is_administrator()
+async def settings(interaction: matador.Interaction):
+    await interaction.reply("管理者です", private=True)
+```
+
+- `commands.has_permissions(ban_members=True)`: 指定されたサーバー権限をすべて確認。
+- `commands.is_server_owner()`: 所有者限定。
+- `commands.has_bot_permissions(manage_roles=True)`: Bot自身の権限を独立して確認。
+- `await server.fetch_member_permissions(user_id)`: 所有者、Administrator、ロールID、権限マスク、最高ロール順位を取得。
+- `await member.fetch_permissions()` / `await ctx.fetch_permissions()` / `await interaction.fetch_permissions()` も利用可能。
+- `snapshot.has(matador.Permissions.BAN_MEMBERS)`: 管理者の既知権限バイパスも考慮。
+- `snapshot.outranks(other)`: 同一サーバー内のロール順位比較（実際の操作権限とは別）。
+
+実機でロール作成・変更・削除は `SERVER_UPDATE`、メンバーのロール付与・解除は
+`MEMBER_UPDATE`、チャンネル作成・削除は `CHANNEL_CREATE` / `CHANNEL_DELETE` と確認しました。
+SDKはハンドラ実行前にキャッシュを更新します。
+`on_server_updated(before, after)`、`on_member_updated(member)`、
+`on_channel_created(channel)`、`on_channel_deleted(channel)` は型付きイベントです。
+既存のrawイベントは従来通りです。
+
+権限判定は現在のGatewayロール一覧と毎回のメンバーREST取得を組み合わせます。
+API失敗、切断、不明ロール、不完全情報、競合時は許可しません。
+権限判定結果はその時点のスナップショットであり、長時間保持せず操作直前に再確認してください。
+チャンネル・カテゴリ上書き権限の継承やタイムアウトによる制限、
+実際の操作の可否はMatador側で判定されます。

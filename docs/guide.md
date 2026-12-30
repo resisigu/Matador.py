@@ -1,6 +1,6 @@
 # Matador.py API guide
 
-This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.3.0 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
+This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.3.1 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
 
 ## Full bot example
 
@@ -33,7 +33,7 @@ Use a new client after closing; `await client.close()` cancels active handlers a
 
 Callbacks run concurrently; do not assume async handlers complete in order. Register multiple handlers using `@client.listen("message")` or `client.add_listener(func, "message")`.
 `await client.wait_for("message", check=lambda m: m.channel_id == "123", timeout=30)` waits for a future event. Checks must be synchronous.
-`client.ready_data` and `client.profile` retain raw data. User, server and channel caches are **best effort**: READY's complete schema is not documented. Caches are replaced on each READY and are not a live index of all server changes. Use REST or raw events when necessary.
+`client.ready_data` and `client.profile` retain raw data. User, server, member and channel caches are replaced on READY and updated for the verified server/member/channel events below. The caches remain best-effort for undocumented events; authorization uses a separate validated gateway snapshot and a fresh member GET, not cached member models.
 Message content, member data and presence require their corresponding settings in the portal; the SDK does not invent Discord-style intents or permission flags. The gateway uses the documented Bot authorization and t/d envelope, with READY before activity. `gateway_event_counts` reports received event types. Prefix commands run only on message creation, never on edits. If a visible command has no author ID, the SDK attempts one documented message lookup; without a verified sender it will not execute. It does not retrieve redacted content. The READY.me and GET /bot ID handling also accommodates the shapes used in the independent Torero SDK fixtures; these are not real-service captures.
 
 Sharding: one client represents one shard. For four processes use shard_count=4 and shard_id 0 through 3. DMs go to shard 0 per the official docs. Auto-sync occurs on shard 0 only when commands are defined; coordinate deployments yourself.
@@ -63,6 +63,89 @@ Message sends and edits return a Message when the response contains a message ob
 `await client.upload_file(channel_id, "/path/file.png")` uses an **experimental** raw binary body. The docs identify the upload route and name query but not the body or response schema. A small text file upload and attachment message were verified with a live Bot token on 2026-12-30 JST; other file types and limits are not fully verified. You can call `client.request()` with the confirmed encoding instead.
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
+
+## Server permissions and live events (0.3.1)
+
+The following methods resolve a current server-role snapshot:
+
+```python
+p = await client.fetch_member_permissions(server_id, user_id)
+p = await server.fetch_member_permissions(user_id)
+p = await member.fetch_permissions()        # uses member.server_id
+p = await ctx.fetch_permissions()           # prefix command
+p = await interaction.fetch_permissions()   # slash/component
+```
+
+`MemberPermissions` is immutable. It exposes `server_id`, `user_id`,
+`owner_id`, `role_ids`, `permissions` (raw union), `top_role_position`,
+`bot`, `is_owner`, `is_administrator`, `has(mask)`, and
+`outranks(other)`. `outranks` only compares server-role positions, refusing
+same-user, cross-server, owner-target and equal-rank comparisons; it does not
+grant a permission. The owner is above other members. Check permission flags
+and rank separately, and let Matador validate the final action.
+
+```python
+from matador.ext import commands
+from matador import Permissions as P
+
+@bot.command()
+@commands.has_permissions(P.BAN_MEMBERS)
+@commands.has_bot_permissions(ban_members=True)
+async def moderation_example(ctx: commands.Context):
+    await ctx.reply("User and bot have the server-level ban permission")
+```
+
+Use `@commands.is_administrator()`, `@commands.is_server_owner()`,
+`@commands.has_permissions(manage_server=True)`, or
+`@commands.has_bot_permissions(manage_roles=True)` with the same command
+framework for prefix, slash and component callbacks. Multiple flags require
+all flags. No flags or false-valued requirements are rejected instead of
+creating a permissive check. Human command checks reject bot identities.
+`PermissionUnavailable` indicates unavailable permission evidence; decorators
+convert it to `CheckFailure`. For long-running interactions, defer promptly
+then call `interaction.fetch_permissions()` before the action.
+
+`client.get_server_for_channel(channel_id, server=claimed_server_id)`
+validates the channel/server association using the gateway snapshot.
+Passing `channel=channel_id` to a permission fetch checks server scope only,
+not effective visibility or send rights.
+
+### Gateway cache behavior
+
+| Wire event | Cache update | Additional typed event |
+|---|---|---|
+| READY | Replace servers, roles, channels and available members | ready |
+| SERVER_UPDATE | Full server role/channel snapshot; empty members are not a roster | server_updated(before, after) |
+| MEMBER_UPDATE | Nested member and server ID; update cached member | member_updated(member) |
+| CHANNEL_CREATE | Full channel record | channel_created(channel) |
+| CHANNEL_DELETE | Server/channel ID pair; remove channel | channel_deleted(channel) |
+
+The existing raw callbacks (`on_raw_event(kind, data)`, `on_server_update(data)`,
+etc.) retain their signatures and run after the synchronous cache update.
+Use `server.owner_id`, `server.roles`, `server.get_role(role_id)`,
+`server.get_member(user_id)` or client equivalents for inspection. Public model
+`raw` mutations cannot grant permission through the validated resolver.
+`channel.permission_overwrites` exposes explicit overwrites or None if missing.
+Channel name/overwrite updates observed in the live test came through SERVER_UPDATE.
+
+### Safety and limitations
+
+- GET member (Bot auth) returns a nested user and assigned role ID list.
+  GET server/role list returned HTTP 405. The SDK therefore relies on
+  validated live gateway role definitions and makes a fresh GET member on
+  each permission resolution. Missing fields, unknown roles, wrong identities,
+  HTTP errors, disconnect or repeated races deny authorization.
+- During SDK-initiated role mutations, checks fail closed until the write is
+  complete and its matching gateway snapshot has been observed. If the
+  snapshot cannot be confirmed, wait for a full update or reconnect.
+- There is no verified gateway sequence/replay contract or atomic
+  user-authorized moderation transaction. A permission result may change
+  before a later API request; recheck immediately before sensitive writes.
+- The role mask and Administrator bit were checked on a real test server.
+  Channel/category overwrite precedence, inheritance, endpoint-specific
+  constraints and role management of other servers are not inferred.
+  `has()` is server-level authorization only; unknown bits are not
+  implicitly granted by administrator status.
 
 ## Experimental community API helpers (0.3.0)
 

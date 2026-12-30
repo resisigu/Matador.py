@@ -7,13 +7,15 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, get_args, get_type_hints
 
 from ...client import Client
-from ...errors import BadArgument, CheckFailure, CommandError, HTTPException
+from ...errors import BadArgument, CheckFailure, CommandError, HTTPException, PermissionUnavailable
 from ...models import Channel, Interaction, Message, Role, User
+from ...permissions import MemberPermissions, Permissions, permission_mask
 from ...ui import present
 from ...utils import snowflake
 
 __all__ = ["Bot", "Context", "Command", "Option", "check",
-           "CommandError", "BadArgument", "CheckFailure"]
+           "CommandError", "BadArgument", "CheckFailure", "has_permissions",
+           "has_bot_permissions", "is_administrator", "is_server_owner"]
 
 
 @dataclass
@@ -65,6 +67,9 @@ class Context:
     def server(self) -> Any:
         return self.message.server
 
+    async def fetch_permissions(self) -> MemberPermissions:
+        return await self.message.fetch_author_permissions()
+
     async def send(self, content: str | None = None, **kwargs: Any) -> Message | None:
         return await self.channel.send(content, **kwargs)
 
@@ -80,6 +85,69 @@ def check(predicate: Callable[..., Any]) -> Callable[..., Any]:
         func.__matador_checks__ = checks
         return func
     return decorator
+
+
+def _required_mask(masks, flags) -> Permissions:
+    bits = 0
+    for value in masks:
+        bits |= int(permission_mask(value))
+    for name, enabled in flags.items():
+        if enabled is not True:
+            raise ValueError("Permission checks require True flags")
+        bits |= int(Permissions.flag(name))
+    if not bits:
+        raise ValueError("At least one permission is required")
+    return Permissions(bits)
+
+
+async def _actor_permissions(ctx: Context | Interaction) -> MemberPermissions:
+    try:
+        result = await ctx.fetch_permissions()
+    except (PermissionUnavailable, KeyError, TypeError, ValueError):
+        raise CheckFailure("Current member permissions could not be verified") from None
+    if result.bot:
+        raise CheckFailure("This command requires a human server member")
+    return result
+
+
+def has_permissions(*masks: int | str, **flags: bool) -> Callable[..., Any]:
+    """Require all specified SERVER permissions; works for prefix/slash/components.
+
+    Example: @commands.has_permissions(manage_server=True).
+    Not a channel-effective permission check. Missing evidence denies access.
+    """
+    required = _required_mask(masks, flags)
+    async def predicate(ctx: Context | Interaction) -> bool:
+        return (await _actor_permissions(ctx)).has(required)
+    return check(predicate)
+
+
+def is_administrator() -> Callable[..., Any]:
+    return has_permissions(Permissions.ADMINISTRATOR)
+
+
+def is_server_owner() -> Callable[..., Any]:
+    async def predicate(ctx: Context | Interaction) -> bool:
+        return (await _actor_permissions(ctx)).is_owner
+    return check(predicate)
+
+
+def has_bot_permissions(*masks: int | str, **flags: bool) -> Callable[..., Any]:
+    """Require the Bot's own server-level permissions, not the invoking user's."""
+    required = _required_mask(masks, flags)
+    async def predicate(ctx: Context | Interaction) -> bool:
+        try:
+            if isinstance(ctx, Context):
+                client, cid, guild = ctx.bot, ctx.message.channel_id, ctx.message.raw.get("server_id")
+            else:
+                client, cid, guild = ctx._client, ctx.channel_id, ctx.server_id
+            if client.user is None or cid is None:
+                raise PermissionUnavailable("Bot identity unavailable")
+            result = await client.fetch_actor_permissions(cid, client.user.id, server=guild)
+            return result.bot and result.has(required)
+        except (PermissionUnavailable, KeyError, TypeError, ValueError):
+            raise CheckFailure("Current bot permissions could not be verified") from None
+    return check(predicate)
 
 
 async def _checks(callback: Callable[..., Any], ctx: Any) -> None:
