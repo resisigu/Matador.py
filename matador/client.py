@@ -574,8 +574,30 @@ class Client:
         await self.request("DELETE", f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}")
 
     async def set_member_ban(self, server: Any, person: Any, *, banned: bool = True) -> None:
-        await self.request("PUT" if banned else "DELETE",
-                           f"/api/v1/servers/{snowflake(server)}/bans/{snowflake(person)}")
+        path = f"/api/v1/servers/{snowflake(server)}/bans/{snowflake(person)}"
+        if banned:
+            await self.request("PUT", path, json={})
+        else:
+            await self.request("DELETE", path)
+
+    async def change_nickname(self, server: Any, person: Any, nickname: str | None) -> None:
+        """Change a member's server nickname; None or an empty string clears it."""
+        if nickname is not None and not isinstance(nickname, str):
+            raise TypeError("nickname must be a string or None")
+        await self.request("PATCH", f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}",
+                           json={"nick": nickname or ""})
+
+    async def timeout_member(self, server: Any, person: Any, minutes: int) -> None:
+        """Set a timeout in minutes (0 clears it; maximum 28 days)."""
+        if type(minutes) is not int:
+            raise TypeError("minutes must be an integer")
+        if not 0 <= minutes <= 40320:
+            raise ValueError("minutes must be between 0 and 40320")
+        await self.request("PATCH", f"/api/v1/servers/{snowflake(server)}/members/{snowflake(person)}",
+                           json={"quiet": minutes})
+
+    async def clear_member_timeout(self, server: Any, person: Any) -> None:
+        await self.timeout_member(server, person, 0)
 
     async def fetch_member(self, server: Any, person: Any) -> Member:
         server_id, person_id = snowflake(server), snowflake(person)
