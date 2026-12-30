@@ -159,13 +159,15 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 return web.json_response("71")
             if path == "/api/v1/servers/2/roles" and request.method == "PUT":
                 return web.Response(status=204)
+            if request.method == "PUT" and "/bans/" in path and body is None:
+                return web.Response(status=415)
             if request.method in ("PUT", "DELETE") and (
                 "/roles/" in path or "/bans/" in path or "/overwrites/" in path
                 or "/reactions/" in path or "/pins/" in path or "/messages/" in path
                 or "/members/" in path or path == "/api/v1/channels/13"
             ):
                 return web.Response(status=204)
-            if request.method == "PATCH" and ("/roles/" in path or path in ("/api/v1/channels/12", "/api/v1/channels/13")):
+            if request.method == "PATCH" and ("/roles/" in path or "/members/" in path or path in ("/api/v1/channels/12", "/api/v1/channels/13")):
                 return web.Response(status=204)
             if path == "/api/v1/channels/13/typing" and request.method == "POST":
                 return web.Response(status=204)
@@ -564,7 +566,52 @@ class MockIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/members/5"))
         await server.ban(5)
         self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/servers/2/bans/5"))
+        self.assertEqual(self.calls[-1][3], {})
         await server.unban(5)
         self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/bans/5"))
         await server.delete_role(role)
         self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/roles/71"))
+
+    async def test_member_nickname_and_timeout(self):
+        await self.client.login("test-token")
+        server = matador.Server(self.client, {"id": "2"})
+        member = await server.fetch_member(5)
+        self.assertEqual(member.server_id, "2")
+        self.assertIsNone(member.nick)
+        self.assertIsNone(member.timeout_until)
+        path = "/api/v1/servers/2/members/5"
+        await server.change_nickname(member, "New nickname")
+        self.assertEqual(self.calls[-1][:2], ("PATCH", path))
+        self.assertEqual(self.calls[-1][3], {"nick": "New nickname"})
+        await member.change_nickname(None)
+        self.assertEqual(self.calls[-1][3], {"nick": ""})
+        await server.timeout(member, 1)
+        self.assertEqual(self.calls[-1][3], {"quiet": 1})
+        await member.timeout(40320)
+        self.assertEqual(self.calls[-1][3], {"quiet": 40320})
+        await member.clear_timeout()
+        self.assertEqual(self.calls[-1][3], {"quiet": 0})
+        await server.clear_timeout(member)
+        self.assertEqual(self.calls[-1][3], {"quiet": 0})
+        member.raw.update(nick="New nickname", quiet=1700000060)
+        self.assertEqual(member.nick, "New nickname")
+        self.assertEqual(member.timeout_until, 1700000060)
+        before = len(self.calls)
+        for value in (-1, 40321):
+            with self.assertRaises(ValueError):
+                await member.timeout(value)
+        for value in (True, 1.5, "1"):
+            with self.assertRaises(TypeError):
+                await member.timeout(value)
+        with self.assertRaises(TypeError):
+            await member.change_nickname(1)
+        with self.assertRaises(ValueError):
+            await matador.Member(self.client, {"id": "5"}).kick()
+        self.assertEqual(len(self.calls), before)
+        await member.ban()
+        self.assertEqual(self.calls[-1][:2], ("PUT", "/api/v1/servers/2/bans/5"))
+        self.assertEqual(self.calls[-1][3], {})
+        await member.unban()
+        self.assertEqual(self.calls[-1][:2], ("DELETE", "/api/v1/servers/2/bans/5"))
+        await member.kick()
+        self.assertEqual(self.calls[-1][:2], ("DELETE", path))
