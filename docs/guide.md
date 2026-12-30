@@ -1,6 +1,6 @@
 # Matador.py API guide
 
-This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.3.1 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
+This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.4.0 is an unreleased development version. See [0.4 API inventory](v040.md). It is not a drop-in replacement for discord.py. Some APIs remain experimental.
 
 ## Full bot example
 
@@ -64,7 +64,7 @@ Message sends and edits return a Message when the response contains a message ob
 
 Models expose `id` as a string and preserve `raw` as a dict. A user can be absent or partially populated; use `message.author` checks. For an unrecognized HTTP response wrapper, `client.request()` returns the original JSON without model conversion.
 
-## Server permissions and live events (0.3.1)
+## Server permissions and live events (0.4.0)
 
 The following methods resolve a current server-role snapshot:
 

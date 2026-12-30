@@ -4,7 +4,7 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.3.1 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
+**Status:** 0.4.0 — unreleased development version. PyPI publication requires an explicit manual release. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
 Gateway authentication, prefix/slash commands, interaction responses, messages, file upload, category/channel operations, role operations and moderation have been exercised with Bot credentials in a dedicated test server. Some API variants still have only mock coverage; live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
@@ -101,7 +101,7 @@ The 0.3.0 SDK includes experimental category and server-management helpers, base
 | Messages | One-page history, pins, reactions, typing and deletion |
 | Roles and moderation | Create, edit permissions/hoist/mentionability, reorder, delete and assign roles; kick, ban, unban, nickname changes and timeouts |
 
-### Server permissions and administrator checks (0.3.1)
+### Server permissions and administrator checks (0.4.0)
 
 ```python
 import matador
@@ -133,8 +133,9 @@ print(snapshot.has(matador.Permissions.BAN_MEMBERS))
 print(snapshot.top_role_position)
 ```
 
-Administrator/owner recognition uses the native Matador Administrator bit,
-verified membership, and the current gateway role table (including Everyone).
+Administrator recognition uses the native Matador Administrator bit, verified membership,
+and the current gateway role table (including Everyone). Owner commands can also
+use verified event identity and current Gateway ownership/channel scope.
 Enable **Server members** in Developer Portal. The SDK denies checks when
 permissions cannot be verified. No manual administrator ID list is required.
 `MemberPermissions.permissions` is the raw role-mask union; `has()` applies the
@@ -242,3 +243,31 @@ See the API guide for coverage and intentionally unsupported or experimental fea
 ## License
 
 MIT — see [LICENSE](LICENSE). The repository's existing license is preserved.
+
+
+## 0.4.0 preview: discord.py-style development
+
+The original methods remain supported. The preview adds `Guild`, `client.guilds`,
+`get_guild`, `ctx.guild`, `Member.add_roles/remove_roles/edit`, `Embed`,
+`Interaction.response`, `bot.tree`, Cogs, extensions and interval tasks.
+
+    import matador
+    from matador.ext import commands
+
+    bot = commands.Bot(command_prefix="!")
+
+    @bot.command()
+    @commands.has_guild_permissions(administrator=True)
+    async def settings(ctx):
+        await ctx.send(embed=matador.Embed(title=ctx.guild.name,
+                                          description="Administrator verified",
+                                          color=0x5865F2))
+
+    @bot.tree.command(description="Check connectivity")
+    async def ping(interaction: matador.Interaction):
+        await interaction.response.send_message("Pong!", ephemeral=True)
+
+See [0.4 API coverage and migration guide](docs/v040.md) for live-confirmed
+routes, experimental APIs and compatibility differences. This is not an
+exact drop-in replacement for discord.py: Matador IDs, permissions, cards,
+intents, interaction capabilities and Gateway protocol differ.

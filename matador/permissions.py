@@ -51,14 +51,33 @@ class Permissions(IntFlag):
     MANAGE_EVENTS = 1 << 25
     MANAGE_NICKNAMES = 1 << 26
 
+    def __getattr__(self, name: str) -> bool:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        try:
+            return self.contains(type(self).flag(name))
+        except ValueError:
+            raise AttributeError(name) from None
+
     @classmethod
     def flag(cls, name: str) -> "Permissions":
         try:
             if name.upper() == "NONE":
                 raise KeyError(name)
-            return cls[name.upper()]
+            aliases = {"MANAGE_GUILD": "MANAGE_SERVER", "MODERATE_MEMBERS": "TIME_OUT_MEMBERS",
+                       "VIEW_CHANNEL": "VIEW_CHANNELS", "READ_MESSAGE_HISTORY": "READ_HISTORY",
+                       "CREATE_INSTANT_INVITE": "CREATE_INVITES", "USE_APPLICATION_COMMANDS": "USE_APP_COMMANDS"}
+            return cls[aliases.get(name.upper(), name.upper())]
         except KeyError:
             raise ValueError(f"Unknown Matador permission: {name}") from None
+
+    @classmethod
+    def all(cls) -> "Permissions":
+        return cls(sum(int(flag) for flag in cls))
+
+    @classmethod
+    def none(cls) -> "Permissions":
+        return cls.NONE
 
     @classmethod
     def from_flags(cls, **flags: bool) -> "Permissions":
@@ -82,12 +101,26 @@ class Permissions(IntFlag):
         return permission_mask(self)
 
 
-@dataclass
+@dataclass(init=False)
 class PermissionOverwrite:
     target: Any
     member: bool = False
     allow: int | str = 0
     deny: int | str = 0
+
+    def __init__(self, target: Any = None, member: bool = False,
+                 allow: int | str = 0, deny: int | str = 0, **flags: bool | None):
+        self.target, self.member, self.allow, self.deny = target, member, allow, deny
+        if flags:
+            if allow or deny:
+                raise ValueError("Use explicit masks or named flags, not both")
+            resolved = type(self).from_flags(target, member=member, **flags)
+            self.allow, self.deny = resolved.allow, resolved.deny
+
+    def for_target(self, target: Any, *, member: bool = False) -> "PermissionOverwrite":
+        if self.target is not None and snowflake(self.target) != snowflake(target):
+            raise ValueError("Overwrite is bound to another target")
+        return type(self)(target, member, self.allow, self.deny)
 
     @classmethod
     def from_flags(cls, target: Any, *, member: bool = False,

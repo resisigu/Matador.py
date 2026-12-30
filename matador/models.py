@@ -46,8 +46,34 @@ class User(Model):
         )
 
     @property
+    def display_name(self) -> str:
+        return self.name
+
+    @property
     def mention(self) -> str:
         return mention(self.id)
+
+
+    async def create_dm(self) -> Channel:
+        """Open a direct conversation and verify the returned recipient set."""
+        data = await self._client.open_dm(self.id)
+        if not isinstance(data, dict) or data.get("group") is not False or not isinstance(data.get("users"), list):
+            raise InvalidData("Direct conversation recipient evidence missing")
+        try:
+            ids = {snowflake(u.get("id") if isinstance(u, dict) else u) for u in data["users"]}
+            expected = {self.id}
+            if self._client.user is not None:
+                expected.add(self._client.user.id)
+            if ids not in ({self.id}, expected):
+                raise ValueError("Unexpected recipients")
+            dm = Channel(self._client, {"kind": "dm", **data})
+            _ = dm.id
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidData("Unexpected direct conversation receipt") from exc
+        return dm
+
+    async def send(self, content: str | None = None, **kwargs: Any) -> Message | None:
+        return await (await self.create_dm()).send(content, **kwargs)
 
 
 class Member(User):
@@ -96,6 +122,31 @@ class Member(User):
     async def fetch_permissions(self, *, channel: Any = None) -> MemberPermissions:
         """Fetch fresh member permissions from the current gateway role table."""
         return await self._client.fetch_member_permissions(self._require_server_id(), self.id, channel=channel)
+
+    @property
+    def guild(self) -> Server | None:
+        return self._client.get_server(self.server_id) if self.server_id else None
+
+    @property
+    def display_name(self) -> str:
+        return self.nick or self.name
+
+    @property
+    def role_ids(self) -> list[str]:
+        return [snowflake(role) for role in self.roles]
+
+    async def add_roles(self, *roles: Any) -> None:
+        for role in roles:
+            await self._client.set_member_role(self._require_server_id(), self, role)
+
+    async def remove_roles(self, *roles: Any) -> None:
+        for role in roles:
+            await self._client.set_member_role(self._require_server_id(), self, role, added=False)
+
+    async def edit(self, *, nick: Any = ...) -> None:
+        if nick is ...:
+            raise ValueError("Supply nick= (None clears nickname)")
+        await self.change_nickname(nick)
 
     async def change_nickname(self, nickname: str | None) -> None:
         await self._client.change_nickname(self._require_server_id(), self.id, nickname)
@@ -157,6 +208,15 @@ class Role(Model):
     def position(self) -> int | None:
         return self.raw.get("position")
 
+    @property
+    def guild(self) -> Server | None:
+        return self._client.get_server(self.server_id) if self.server_id else None
+
+    async def delete(self) -> None:
+        if self.server_id is None:
+            raise ValueError("Role has no verified server scope")
+        await self._client.delete_role(self.server_id, self)
+
     async def edit(self, *, name: str | None = None, permissions: int | str | None = None,
                    hoist: bool | None = None, mentionable: bool | None = None) -> None:
         if self.server_id is None:
@@ -210,8 +270,42 @@ class Channel(Model):
             raise InvalidData("Invalid channel overwrite") from exc
         return result
 
-    async def history(self, **kwargs: Any) -> list[Message]:
-        return await self._client.fetch_messages(self.id, **kwargs)
+    @property
+    def guild(self) -> Server | None:
+        return self._client.get_server(self.server_id) if self.server_id else None
+
+    @property
+    def type(self) -> str | None:
+        return self.kind
+
+    @property
+    def topic(self) -> str | None:
+        return self.raw.get("topic")
+
+    async def edit(self, *, name: str | None = None, topic: str | None = None) -> None:
+        if name is not None:
+            await self.rename(name)
+        if topic is not None:
+            await self.set_topic(topic)
+
+    async def fetch_threads(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_threads(self)
+
+    async def create_thread(self, *, name: str, **kwargs: Any) -> Thread:
+        return await self._client.create_thread(self, name, **kwargs)
+
+    async def search(self, query: str, *, before: Any = None) -> Any:
+        return await self._client.search_messages(self, query, before=before)
+
+    async def fetch_commands(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_channel_commands(self)
+
+    async def follow(self, destination: Any) -> None:
+        await self._client.follow_channel(self, destination)
+
+    def history(self, *, limit: int | None = None, **kwargs: Any) -> History:
+        """Await a list or use async for. Default keeps the original one-page behavior."""
+        return History(self, limit, kwargs)
 
     async def pins(self) -> list[Message]:
         return await self._client.fetch_pins(self.id)
@@ -232,17 +326,29 @@ class Channel(Model):
         await self._client.set_channel_overwrite(self.id, overwrite)
 
     async def set_permissions(self, target: Any, *, member: bool | None = None,
-                              **flags: bool | None) -> None:
+                              overwrite: Any = ..., **flags: bool | None) -> None:
         """Replace one overwrite on this channel/category with named tri-state flags.
 
         Unspecified flags become neutral; use delete_overwrite to remove the rule.
         For a raw member ID, pass member=True explicitly.
         """
+        if isinstance(target, (Role, Member)) and target.server_id not in (None, self.server_id):
+            raise ValueError("Overwrite target belongs to another server")
+        if overwrite is not ... and flags:
+            raise ValueError("Use overwrite= or named flags, not both")
+        if overwrite is None:
+            await self.delete_overwrite(target)
+            return
         if member is None:
             member = isinstance(target, User)
         if isinstance(target, Role) and member or isinstance(target, User) and not member:
             raise ValueError("Overwrite target type does not match member flag")
-        await self.set_overwrite(PermissionOverwrite.from_flags(target, member=member, **flags))
+        if overwrite is not ...:
+            if not isinstance(overwrite, PermissionOverwrite):
+                raise TypeError("Expected a PermissionOverwrite or None")
+            await self.set_overwrite(overwrite.for_target(target, member=member))
+        else:
+            await self.set_overwrite(PermissionOverwrite.from_flags(target, member=member, **flags))
 
     async def delete_overwrite(self, target: Any) -> None:
         await self._client.delete_channel_overwrite(self.id, target)
@@ -255,6 +361,56 @@ class Channel(Model):
 
     async def upload(self, path: str | Path, *, name: str | None = None) -> Any:
         return await self._client.upload_file(self.id, path, name=name)
+
+
+class History:
+    """Re-iterable history query, with bounded pagination when limit is supplied."""
+    def __init__(self, channel: Channel, limit: int | None, options: dict[str, Any]):
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError("limit must be a nonnegative integer")
+        self.channel, self.limit, self.options = channel, limit, options
+
+    async def __aiter__(self):
+        options = dict(self.options)
+        seen = set()
+        while self.limit is None or len(seen) < self.limit:
+            page = await self.channel._client.fetch_messages(self.channel.id, **options)
+            fresh = [message for message in page if message.id not in seen]
+            if not fresh:
+                break
+            for message in fresh:
+                if message.id in seen:
+                    continue
+                seen.add(message.id)
+                yield message
+                if self.limit is not None and len(seen) >= self.limit:
+                    return
+            if self.limit is None or options.get("around") is not None:
+                break
+            direction = "after" if options.get("after") is not None else "before"
+            cursor = (max if direction == "after" else min)(fresh, key=lambda m: int(m.id)).id
+            if cursor == options.get(direction):
+                break
+            options[direction] = cursor
+
+    def __await__(self):
+        async def collect():
+            return [message async for message in self]
+        return collect().__await__()
+
+
+class Thread(Channel):
+    async def edit(self, *, name: str) -> None:
+        await self._client.edit_thread(self, name=name)
+
+    async def join(self) -> None:
+        await self._client.join_thread(self)
+
+    async def leave(self) -> None:
+        await self._client.leave_thread(self)
+
+    async def delete(self) -> None:
+        await self._client.delete_thread(self)
 
 
 class Server(Model):
@@ -290,6 +446,91 @@ class Server(Model):
     @property
     def channels(self) -> list[Channel]:
         return [ch for ch in self._client.channels if ch.server_id == self.id]
+
+    @property
+    def members(self) -> list[Member]:
+        """Observed members only; not necessarily the complete roster."""
+        return list(self._client._members.get(self.id, {}).values())
+
+    @property
+    def me(self) -> Member | None:
+        return self.get_member(self._client.user) if self._client.user else None
+
+    @property
+    def owner(self) -> Member | None:
+        return self.get_member(self.owner_id) if self.owner_id else None
+
+    @property
+    def default_role(self) -> Role | None:
+        return self.get_role(self.id)
+
+    @property
+    def text_channels(self) -> list[Channel]:
+        return [ch for ch in self.channels if ch.kind == "text"]
+
+    @property
+    def voice_channels(self) -> list[Channel]:
+        return [ch for ch in self.channels if ch.kind == "voice"]
+
+    def get_channel(self, channel: Any) -> Channel | None:
+        ch = self._client.get_channel(channel)
+        return ch if ch is not None and ch.server_id == self.id else None
+
+    async def invites(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_invites(self)
+
+    async def create_invite(self) -> dict[str, Any]:
+        return await self._client.create_invite(self)
+
+    async def webhooks(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_webhooks(self)
+
+    async def create_webhook(self, channel: Any, *, name: str) -> dict[str, Any]:
+        return await self._client.create_webhook(self, channel, name)
+
+    async def audit_logs(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_audit_log(self)
+
+    async def bans(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_bans(self)
+
+    async def fetch_apps(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_server_apps(self)
+
+    async def fetch_reports(self) -> list[dict[str, Any]]:
+        return await self._client.fetch_reports(self)
+
+    async def fetch_filters(self) -> dict[str, Any]:
+        return await self._client.fetch_filters(self)
+
+    async def fetch_listing(self) -> dict[str, Any]:
+        return await self._client.fetch_listing(self)
+
+    async def edit(self, *, name: str) -> None:
+        await self._client.rename_server(self, name)
+
+    async def reorder_channels(self, placements: list[Mapping[str, Any]]) -> None:
+        await self._client.reorder_channels(self, placements)
+
+    async def replace_filters(self, settings: Mapping[str, Any]) -> None:
+        await self._client.replace_filters(self, settings)
+
+    async def create_custom_emoji(self, *, name: str, picture: str) -> Any:
+        return await self._client.create_custom_emoji(self, name=name, picture=picture)
+
+    async def delete_custom_emoji(self, emoji: Any) -> None:
+        await self._client.delete_custom_emoji(self, emoji)
+
+    @property
+    def scheduled_events(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.raw.get("events", []) if isinstance(row, dict)]
+
+    @property
+    def emojis(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.raw.get("emoji", []) if isinstance(row, dict)]
+
+    async def create_scheduled_event(self, event: Mapping[str, Any]) -> Any:
+        return await self._client.create_scheduled_event(self, event)
 
     async def create_channel(self, name: str, **kwargs: Any) -> Channel:
         return await self._client.create_channel(self.id, name, **kwargs)
@@ -403,11 +644,27 @@ class Message(Model):
         value = self.raw.get("server_id") or self.channel.server_id
         return self._client.get_server(value) if value is not None else None
 
+    @property
+    def guild(self) -> Server | None:
+        return self.server
+
+    async def create_thread(self, *, name: str) -> Thread:
+        return await self._client.create_thread(self.channel_id, name, message=self.id)
+
+    async def publish(self) -> None:
+        await self._client.publish_message(self.channel_id, self.id)
+
+    async def forward(self, *channels: Any) -> None:
+        await self._client.forward_message(self.channel_id, self.id, list(channels))
+
+    async def remove_previews(self) -> None:
+        await self._client.remove_previews(self.channel_id, self.id)
+
     async def fetch_author_permissions(self) -> MemberPermissions:
         user = self.author
         if user is None:
             raise PermissionUnavailable("Message author identity is unavailable")
-        return await self._client.fetch_actor_permissions(self.channel_id, user.id,
+        return await self._client.fetch_actor_permissions(self.channel_id, user,
                                                           server=self.raw.get("server_id"))
 
     async def reply(self, content: str | None = None, **kwargs: Any) -> Message | None:
@@ -477,11 +734,29 @@ class Interaction(Model):
             value = self.raw["server"].get("id")
         return snowflake(value) if value is not None else None
 
+    @property
+    def guild(self) -> Server | None:
+        return self._client.get_server_for_channel(self.channel_id, server=self.server_id) if self.channel_id else None
+
+    @property
+    def guild_id(self) -> str | None:
+        return self.server_id
+
+    @property
+    def response(self) -> InteractionResponse:
+        return InteractionResponse(self)
+
+    async def edit_original_response(self, content: str | None = None, **kwargs: Any) -> Any:
+        return await self.edit_response(content, **kwargs)
+
+    async def delete_original_response(self) -> Any:
+        return await self.delete_response()
+
     async def fetch_permissions(self) -> MemberPermissions:
         user, channel_id = self.user, self.channel_id
         if user is None or channel_id is None:
             raise PermissionUnavailable("Interaction identity or server channel is unavailable")
-        return await self._client.fetch_actor_permissions(channel_id, user.id, server=self.server_id)
+        return await self._client.fetch_actor_permissions(channel_id, user, server=self.server_id)
 
     @property
     def options(self) -> dict[str, Any]:
@@ -555,3 +830,21 @@ class Interaction(Model):
             if not self._responded:
                 raise InteractionResponded("Send an initial response first")
             return await self._client.http.request("DELETE", self._path, auth=False)
+
+
+class InteractionResponse:
+    """discord.py-style facade for Matador's one initial response."""
+    def __init__(self, interaction: Interaction) -> None:
+        self._interaction = interaction
+
+    def is_done(self) -> bool:
+        return self._interaction.responded
+
+    async def send_message(self, content: str | None = None, *, ephemeral: bool = False, **kwargs: Any) -> Any:
+        return await self._interaction.respond(content, private=ephemeral, **kwargs)
+
+    async def defer(self, *, ephemeral: bool = False) -> Any:
+        return await self._interaction.defer(private=ephemeral)
+
+    async def edit_message(self, content: str | None = None, **kwargs: Any) -> Any:
+        return await self._interaction.respond(content, update=True, **kwargs)

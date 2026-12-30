@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import inspect
+import importlib
+from types import MappingProxyType
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable, get_args, get_type_hints
@@ -15,7 +17,8 @@ from ...utils import snowflake
 
 __all__ = ["Bot", "Context", "Command", "Option", "check",
            "CommandError", "BadArgument", "CheckFailure", "has_permissions",
-           "has_bot_permissions", "is_administrator", "is_server_owner"]
+           "has_bot_permissions", "is_administrator", "is_server_owner", "has_guild_permissions",
+           "bot_has_guild_permissions", "guild_only", "Cog", "command"]
 
 
 @dataclass
@@ -66,6 +69,10 @@ class Context:
     @property
     def server(self) -> Any:
         return self.message.server
+
+    @property
+    def guild(self) -> Any:
+        return self.server
 
     async def fetch_permissions(self) -> MemberPermissions:
         return await self.message.fetch_author_permissions()
@@ -122,6 +129,9 @@ def has_permissions(*masks: int | str, **flags: bool) -> Callable[..., Any]:
     return check(predicate)
 
 
+has_guild_permissions = has_permissions
+
+
 def is_administrator() -> Callable[..., Any]:
     return has_permissions(Permissions.ADMINISTRATOR)
 
@@ -148,6 +158,60 @@ def has_bot_permissions(*masks: int | str, **flags: bool) -> Callable[..., Any]:
         except (PermissionUnavailable, KeyError, TypeError, ValueError):
             raise CheckFailure("Current bot permissions could not be verified") from None
     return check(predicate)
+
+
+bot_has_guild_permissions = has_bot_permissions
+
+
+def guild_only() -> Callable[..., Any]:
+    async def predicate(ctx: Context | Interaction) -> bool:
+        if isinstance(ctx, Context):
+            return ctx.bot.get_server_for_channel(ctx.message.channel_id, server=ctx.message.raw.get("server_id")) is not None
+        return ctx.guild is not None
+    return check(predicate)
+
+
+def command(name: str | None = None, *, aliases: list[str] | None = None) -> Callable[..., Any]:
+    """Declare a command for a Cog or Bot.add_command (no network side effect)."""
+    def decorator(func):
+        func.__matador_command__ = (name, tuple(aliases or ()))
+        return func
+    return decorator
+
+
+class Cog:
+    """Organize command callbacks and listeners as ordinary Python methods."""
+    @classmethod
+    def listener(cls, name: str | None = None) -> Callable[..., Any]:
+        def decorate(func):
+            func.__matador_listener__ = name or func.__name__
+            return func
+        return decorate
+
+    @property
+    def qualified_name(self) -> str:
+        return type(self).__name__
+
+    async def cog_load(self) -> None:
+        pass
+
+    async def cog_unload(self) -> None:
+        pass
+
+
+class CommandTree:
+    """Small discord.py-style facade over Matador application command registration."""
+    def __init__(self, bot: Bot):
+        self.bot = bot
+
+    def command(self, *, name: str | None = None, description: str | None = None, **kwargs):
+        return self.bot.application_command(name, about=description, **kwargs)
+
+    def get_commands(self) -> list[Command]:
+        return list(self.bot.application_commands.values())
+
+    async def sync(self, *, guild: Any = None) -> Any:
+        return await self.bot.sync_commands(server_id=guild)
 
 
 async def _checks(callback: Callable[..., Any], ctx: Any) -> None:
@@ -254,8 +318,118 @@ class Bot(Client):
         self.commands: dict[str, Command] = {}
         self.application_commands: dict[tuple[str, str], Command] = {}
         self._components: dict[tuple[str, str], Callable[..., Any]] = {}
+        self.tree = CommandTree(self)
+        self._cogs = {}
+        self._cog_bindings = {}
+        self._extensions = {}
         self.add_listener(self.process_commands, "message")
         self.add_listener(self.process_interaction, "interaction")
+
+    def get_command(self, name: str) -> Command | None:
+        return self.commands.get(name)
+
+    def add_command(self, callback: Callable[..., Any]) -> Command:
+        name, aliases = getattr(callback, "__matador_command__", (None, ()))
+        self.command(name, aliases=list(aliases))(callback)
+        return self.commands[name or callback.__name__]
+
+    def remove_command(self, name: str) -> Command | None:
+        cmd = self.commands.get(name)
+        if cmd is not None:
+            if name == cmd.name:
+                for alias in [key for key, value in self.commands.items() if value is cmd]:
+                    self.commands.pop(alias)
+            else:
+                self.commands.pop(name)
+        return cmd
+
+    @property
+    def cogs(self):
+        return MappingProxyType(self._cogs)
+
+    @property
+    def extensions(self):
+        return MappingProxyType({name: value[0] for name, value in self._extensions.items()})
+
+    def get_cog(self, name: str) -> Cog | None:
+        return self._cogs.get(name)
+
+    async def add_cog(self, cog: Cog) -> None:
+        if not isinstance(cog, Cog) or cog.qualified_name in self._cogs:
+            raise ValueError("Invalid or duplicate cog")
+        registered, listeners = [], []
+        try:
+            for name in dir(type(cog)):
+                definition = getattr(type(cog), name)
+                if hasattr(definition, "__matador_command__"):
+                    registered.append(self.add_command(getattr(cog, name)))
+                if hasattr(definition, "__matador_listener__"):
+                    event = definition.__matador_listener__
+                    callback = getattr(cog, name)
+                    self.add_listener(callback, event)
+                    listeners.append((event, callback))
+            await cog.cog_load()
+        except BaseException:
+            for cmd in registered:
+                self.remove_command(cmd.name)
+            for event, callback in listeners:
+                self.remove_listener(callback, event)
+            raise
+        self._cogs[cog.qualified_name] = cog
+        self._cog_bindings[cog.qualified_name] = registered, listeners
+
+    async def remove_cog(self, name: str) -> Cog | None:
+        cog = self._cogs.pop(name, None)
+        if cog is not None:
+            registered, listeners = self._cog_bindings.pop(name)
+            for cmd in registered:
+                if self.commands.get(cmd.name) is cmd:
+                    self.remove_command(cmd.name)
+            for event, callback in listeners:
+                self.remove_listener(callback, event)
+            await cog.cog_unload()
+        return cog
+
+    async def load_extension(self, name: str) -> None:
+        """Load a trusted local Python module exposing async setup(bot)."""
+        if name in self._extensions:
+            raise ValueError("Extension already loaded")
+        module = importlib.import_module(name)
+        setup = getattr(module, "setup", None)
+        if not inspect.iscoroutinefunction(setup):
+            raise TypeError("Extension must define async setup(bot)")
+        old_commands, old_apps, old_components = dict(self.commands), dict(self.application_commands), dict(self._components)
+        old_listeners = {key: list(value) for key, value in self._listeners.items()}
+        old_cogs = set(self._cogs)
+        try:
+            await setup(self)
+        except BaseException:
+            for cog in set(self._cogs) - old_cogs:
+                await self.remove_cog(cog)
+            self.commands.clear(); self.commands.update(old_commands)
+            self.application_commands.clear(); self.application_commands.update(old_apps)
+            self._components.clear(); self._components.update(old_components)
+            self._listeners.clear(); self._listeners.update(old_listeners)
+            raise
+        self._extensions[name] = (module, set(self._cogs) - old_cogs,
+             {k: v for k, v in self.commands.items() if k not in old_commands},
+             {k: v for k, v in self.application_commands.items() if k not in old_apps},
+             {k: v for k, v in self._components.items() if k not in old_components},
+             [(k, v) for k, values in self._listeners.items() for v in values if v not in old_listeners.get(k, [])])
+
+    async def unload_extension(self, name: str) -> None:
+        module, cogs, cmds, apps, components, listeners = self._extensions.pop(name)
+        for cog in cogs:
+            await self.remove_cog(cog)
+        for table, entries in ((self.commands, cmds), (self.application_commands, apps), (self._components, components)):
+            for key, value in entries.items():
+                if table.get(key) is value:
+                    table.pop(key)
+        for event, callback in listeners:
+            self.remove_listener(callback, event)
+        teardown = getattr(module, "teardown", None)
+        if teardown is not None:
+            await teardown(self)
 
     @staticmethod
     def _validate_callback(func: Callable[..., Any]) -> None:

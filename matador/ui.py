@@ -37,6 +37,33 @@ class Card:
                         "fields": self.fields or None})
 
 
+class Embed(Card):
+    """Discord-style spelling for Matador cards (only supported card fields)."""
+    def __init__(self, *, title: str | None = None, description: str | None = None,
+                 color: str | int | None = None, colour: str | int | None = None) -> None:
+        if color is not None and colour is not None:
+            raise ValueError("Use color or colour, not both")
+        shade = color if color is not None else colour
+        if type(shade) is int:
+            if not 0 <= shade <= 0xffffff:
+                raise ValueError("Expected a 24-bit RGB color")
+            shade = f"#{shade:06x}"
+        super().__init__(title, description, shade)
+
+    @property
+    def description(self) -> str | None:
+        return self.text
+
+    @description.setter
+    def description(self, value: str | None) -> None:
+        self.text = value
+
+    def add_field(self, *, name: str, value: str, inline: bool = False) -> Embed:
+        # Matador cards do not have an inline layout bit.
+        super().add_field(name=name, value=value)
+        return self
+
+
 @dataclass
 class Button:
     label: str
@@ -107,7 +134,12 @@ def message_payload(content: str | None = None, *,
                     buttons: Sequence[Button | Mapping[str, Any]] | None = None,
                     menus: Sequence[Menu | Mapping[str, Any]] | None = None,
                     files: Sequence[Any] | None = None, reply_to: Any = None,
-                    previews: bool | None = None, card: Card | None = None) -> dict[str, Any]:
+                    previews: bool | None = None, card: Card | None = None,
+                    embed: Card | None = None, embeds: Sequence[Card] | None = None) -> dict[str, Any]:
+    if embed is not None or embeds is not None:
+        if card is not None or cards is not None or (embed is not None and embeds is not None):
+            raise ValueError("Use only one of card/cards/embed/embeds")
+        card, cards = embed, embeds
     if card is not None:
         if cards is not None:
             raise ValueError("Use card or cards, not both")

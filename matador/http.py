@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
-from .errors import http_error
+from .errors import http_error, InvalidData
 
 DEFAULT_URL = "https://matador.chat"
 
@@ -137,3 +137,24 @@ class HTTPClient:
             # Retry only explicit rejection (429). Never replay ambiguous writes.
             await asyncio.sleep(delay)
         raise AssertionError("unreachable")
+
+
+    async def request_bytes(self, path: str, *, max_bytes: int = 25_000_000) -> bytes:
+        """Bound memory use for binary endpoints; never follow credentials to redirects."""
+        if not path.startswith("/api/v1/") or "\\" in path:
+            raise ValueError("Expected a local API route")
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 25_000_000:
+            raise ValueError("max_bytes must be 1 to 25000000")
+        session = await self.session()
+        async with session.get(self.base_url + path, headers=self.auth_headers(),
+                               timeout=self.timeout, allow_redirects=False) as response:
+            if not 200 <= response.status < 300:
+                raise http_error(response.status, None)
+            if response.content_length is not None and response.content_length > max_bytes:
+                raise InvalidData("Download exceeds configured limit")
+            result = bytearray()
+            async for chunk in response.content.iter_chunked(65_536):
+                if len(result) + len(chunk) > max_bytes:
+                    raise InvalidData("Download exceeds configured limit")
+                result.extend(chunk)
+            return bytes(result)
