@@ -26,11 +26,13 @@ On Windows PowerShell use `Copy-Item tests/live_bot.py tests/live_bot.local.py` 
 ```python
 TOKEN = "YOUR_BOT_TOKEN"
 APP_ID = ""           # Application ID; optional for prefix testing
-TEST_SERVER_ID = ""   # Private test server ID; optional for prefix testing
+TEST_SERVER_ID = ""   # Private test server ID; optional for basic prefix testing
+TEST_OPERATOR_ID = "" # Human operator user ID; required for moderation probes
+TEST_TARGET_BOT_ID = "" # Separate disposable test bot user ID (not application ID)
 PREFIX = "!"
 ```
 
-The local copy is ignored by Git. Alternatively, run the original script without editing it: it reads `MATADOR_TOKEN` or prompts for the token without echoing it. `MATADOR_APP_ID` and `MATADOR_TEST_SERVER` can also be set as environment variables.
+The local copy is ignored by Git. Alternatively, run the original script without editing it: it reads `MATADOR_TOKEN` or prompts for the token without echoing it. `MATADOR_APP_ID`, `MATADOR_TEST_SERVER`, `MATADOR_TEST_OPERATOR` and `MATADOR_TEST_TARGET_BOT` can also be set as environment variables. Enable **Server members** in the developer portal for member lookup.
 
 4. Launch the bot:
 
@@ -53,7 +55,7 @@ Try these messages in the private test server:
 - `!add 2 3` (integer arguments)
 - `!echo hello world` (trailing text argument)
 - `!card` (card, buttons, menu, and form)
-- `/sdk_ping`, `/sdk_poll`, `/sdk_wait` (if both IDs were configured and command registration was confirmed).
+- `/sdk_ping`, `/sdk_poll`, `/sdk_wait`, `/sdk_lifecycle` (creates, edits and deletes its own private response) (if both IDs were configured and command registration was confirmed).
 
 Slash command synchronization replaces **all** commands for the application within the specified test server. A confirmation is required; this script never synchronizes global commands. Use a dedicated test application/server.
 
@@ -61,13 +63,29 @@ Stop with Ctrl+C. Do not commit a real token. If you accidentally expose a token
 
 The manual bot is not executed by CI and is not distributed on PyPI.
 
-### 0.2.0 live probes
+### 0.3.0 live probes
 
 Pull the latest code, then run `python tests/live_bot.py` and enter the Bot token at the hidden prompt. Set both `MATADOR_APP_ID` and `MATADOR_TEST_SERVER` to enable slash command registration and server-scoped probes. This avoids overwriting your existing local token file.
 
 - `!sdkhelp`: command list.
-- `!sdkinfo`: cached server and category counts.
-- `!sdkmessage`: sends a test message and attempts fetch, edit, reaction, pin, unpin, history and deletion. Individual failures are reported.
-- `!sdkresources`: creates a uniquely named category, text channel and zero-permission role, then tests rename, role edit, category overwrite and member fetch. Resources are retained even if a step fails; inspect and delete them manually.
+- `!sdkinfo`: bot identity, member lookup, cached server/category counts and visible role masks.
+- `!sdkmessage`: tests typing, history, pins, message send/fetch/edit, reactions, pin/unpin, deletion, file upload and attachment. If a successful send returns no message ID, it looks up only the uniquely named message authored by the test bot. Individual failures are reported.
+- `!sdkresources`: creates uniquely named text, nested text, category, voice and zero-permission role resources. Tests rename/topic, role edit/assignment, overwrites and member fetch. Resources are retained even if a step fails.
+- `!sdkdelete`: removes only resources created by this running process.
 
-Run these only in a dedicated private test server. The bot requires the corresponding server and channel permissions. The resource probe does not validate voice channels, role ordering, member role assignment, kick/ban, file uploads, OAuth, webhooks, reconnection, or effective inherited permissions. Those require separate targeted tests or fixtures; passing these probes does not establish that all SDK functions work.
+### Moderation probes (opt-in)
+
+1. Invite a **separate disposable test bot** to the private test server. Configure its **user ID**, the private test server ID and your own human operator user ID as shown above. No second bot token is needed.
+2. Give the testing bot the corresponding moderation permissions and a higher role than the target bot. Enable Server members in its portal.
+3. Run these commands as the configured operator in the configured private test server:
+
+| Command | What it tests |
+| --- | --- |
+| `!sdkmoderation` | Change and verify nickname; restore original nickname; apply and verify one-minute timeout; clear it. Skips timeout if the target already has one. |
+| `!sdkban confirm` | Ban the target; verify member lookup returns 404 and the ban list contains the target; attempt immediate unban in a finally block and verify removal. Re-invite the target afterwards. |
+| `!sdkunban confirm` | Recovery command if the paired ban/unban test was interrupted; only removes the configured target's ban. |
+| `!sdkkick confirm` | Kick the target and verify member lookup returns 404. Re-invite it afterwards. |
+
+Nickname/timeout/Ban cleanup is attempted even when an API request or verification fails. Inspect the individual results; interruption or a failed cleanup may require manual recovery. The moderation commands refuse other servers, operators, human targets and the testing bot itself (the unban recovery command checks the configured target's ban). No moderation happens on startup.
+
+Run all probes only in a dedicated private test server. Role ordering, other channel kinds, OAuth, webhooks, reconnects and effective inherited permissions need separate targeted tests or fixtures. Passing these probes does not establish that all SDK functions work.
