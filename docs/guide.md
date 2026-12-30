@@ -2,6 +2,10 @@
 
 This is an independent SDK based on the public [Matador documentation](https://matador.chat/developers/docs), checked 2026-12-29 JST. The public docs contain protocol examples, but not a complete response or events schema. Version 0.3.0 is a regular release under active development. It is not a drop-in replacement for discord.py. Some APIs remain experimental.
 
+## Full bot example
+
+See [`tests/live_bot.py`](../tests/live_bot.py) for a real bot starting point (public commands, error handling, components, and explicitly authorized management commands). [The setup guide](../tests/README.md) describes environment variables and usage. For API audits, use the separate [`tests/live_audit.py`](../tests/live_audit.py) probe runner.
+
 ## Instantiate a client
 
 ```python
