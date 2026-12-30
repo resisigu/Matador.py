@@ -89,13 +89,13 @@ If no message event appears, check the bot's channel visibility first. Message c
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
 
-The 0.2.0 release includes experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage but still need verification with a live Bot token. File upload also remains experimental. Successful message sends or edits may return `None` on an empty response.
+The 0.2.0 release includes experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage. Category, role and moderation operations, including kick, ban, unban, nickname changes and timeouts, have also been tested with Bot credentials in a dedicated test server. Undocumented routes remain experimental. Successful message sends or edits may return `None` on an empty response.
 
 | Experimental APIs | Helpers |
 | --- | --- |
 | Channels and categories | `create_category`, `create_text_channel`, `create_voice_channel`, `ChannelKind`, rename, topic, deletion and named permission overwrites |
 | Messages | One-page history, pins, reactions, typing and deletion |
-| Roles and moderation | Create, edit permissions/hoist/mentionability, reorder, delete and assign roles; kick, ban and unban |
+| Roles and moderation | Create, edit permissions/hoist/mentionability, reorder, delete and assign roles; kick, ban, unban, nickname changes and timeouts |
 
 ### Category and role permissions (experimental)
 
@@ -108,6 +108,18 @@ await category.set_permissions(role, view_channels=True, send_messages=True)
 ```
 
 Channel/category overwrites replace the rule for the selected role or member; omitted flags are neutral. The server determines actual access and inheritance. Role colours and icons are not yet supported. Normal user-account automation (selfbots) is not supported; OAuth2 is available for documented, consented scopes.
+
+### Member moderation
+
+```python
+member = await server.fetch_member(user_id)
+await member.change_nickname("New nickname")
+await member.change_nickname(None)  # reset
+await member.timeout(10)  # minutes
+await member.clear_timeout()
+```
+
+Kick, ban and unban are also available on both `Server` and `Member`. Fetch the member again to read fresh `nick` and `timeout_until` fields. Member lookup requires the **Server members** developer portal setting; moderation requires suitable server permissions and role hierarchy.
 
 ### Cards and buttons
 
