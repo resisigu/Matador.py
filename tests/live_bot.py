@@ -4,6 +4,7 @@ import asyncio
 from getpass import getpass
 import os
 import re
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -16,11 +17,16 @@ from matador.ext import commands
 TOKEN = ""            # Bot token from the Matador Developer Portal
 APP_ID = ""           # Application ID (needed for slash command testing)
 TEST_SERVER_ID = ""   # Private test server ID (needed for slash command testing)
+TEST_OPERATOR_ID = "" # User ID allowed to run moderation probes
+TEST_TARGET_BOT_ID = "" # User ID of a separate disposable test bot (not app ID)
 PREFIX = "!"
 # ======================================================================
 
 APP_ID = APP_ID or os.getenv("MATADOR_APP_ID", "")
 TEST_SERVER_ID = TEST_SERVER_ID or os.getenv("MATADOR_TEST_SERVER", "")
+TEST_OPERATOR_ID = TEST_OPERATOR_ID or os.getenv("MATADOR_TEST_OPERATOR", "")
+TEST_TARGET_BOT_ID = TEST_TARGET_BOT_ID or os.getenv("MATADOR_TEST_TARGET_BOT", "")
+_moderation_lock = asyncio.Lock()
 
 # Never replace global application commands from this manual test.
 # Prefix commands and buttons also work without configuring slash commands.
@@ -39,8 +45,10 @@ async def on_ready():
     print(f"SDK version: {matador.__version__}; source: {matador.__file__}", flush=True)
     print(f"Cached servers: {len(bot.servers)}")
     print(f"Try {PREFIX}ping, {PREFIX}add 2 3, {PREFIX}echo hello, {PREFIX}card, {PREFIX}sdkhelp")
+    if TEST_OPERATOR_ID and TEST_TARGET_BOT_ID:
+        print("Moderation probes: !sdkmoderation, !sdkban confirm, !sdkunban confirm, !sdkkick confirm")
     if bot.auto_sync:
-        print("Slash commands registered in the test server: /sdk_ping, /sdk_poll, /sdk_wait")
+        print("Slash commands registered in the test server: /sdk_ping, /sdk_poll, /sdk_wait, /sdk_lifecycle")
     else:
         print("Slash command sync disabled. Set APP_ID and TEST_SERVER_ID to test it.")
 
@@ -135,6 +143,15 @@ async def sdk_wait(interaction: matador.Interaction):
     await interaction.edit_response("Deferred response works!")
 
 
+@bot.slash_command(about="Test response creation, editing and deletion")
+async def sdk_lifecycle(interaction: matador.Interaction):
+    await interaction.reply("Interaction lifecycle test", private=True)
+    await interaction.edit_response("Interaction response edit works!")
+    await asyncio.sleep(2)
+    await interaction.delete_response()
+    print("[API audit] interaction create/edit/delete: OK", flush=True)
+
+
 @bot.event
 async def on_error(event, error):
     # Avoid printing credentials or interaction tokens in raw exceptions.
@@ -150,6 +167,8 @@ async def sdkhelp(ctx: commands.Context):
     await ctx.reply(
         "Live tests: !ping, !add 2 3, !echo hello, !card, "
         "!sdkinfo, !sdkmessage, !sdkresources, !sdkdelete. "
+        "Moderation (configured operator/target only): !sdkmoderation, !sdkban confirm, "
+        "!sdkunban confirm, !sdkkick confirm. "
         "Resource tests create objects in TEST_SERVER_ID; !sdkdelete removes only objects created by this process."
     )
 
@@ -258,6 +277,17 @@ async def sdkinfo(ctx: commands.Context):
                  f"cached channels={len(server.channels)}, categories={len(server.categories)}", results)
 
 
+async def find_own_probe_message(channel, content):
+    # An empty success response may not contain a message receipt.
+    if bot.user is None:
+        raise ValueError("Missing bot identity")
+    matches = [msg for msg in await channel.history()
+               if msg.content == content and msg.author is not None and msg.author.id == bot.user.id]
+    if len(matches) != 1:
+        raise ValueError("Cannot uniquely identify the test message")
+    return matches[0]
+
+
 @bot.command()
 async def sdkmessage(ctx: commands.Context):
     test_server(ctx)
@@ -266,11 +296,14 @@ async def sdkmessage(ctx: commands.Context):
     await probe(results, "typing", channel.trigger_typing)
     await probe(results, "history", channel.history)
     await probe(results, "pins", channel.pins)
-    _, msg = await probe(results, "send", lambda: channel.send("Matador.py message test"))
+    content = "Matador.py message test " + uuid4().hex
+    ok, msg = await probe(results, "send", lambda: channel.send(content))
+    if ok and msg is None:
+        _, msg = await probe(results, "find sent message", lambda: find_own_probe_message(channel, content))
     if msg is not None:
         for name, action in [
             ("fetch", lambda: channel.fetch_message(msg.id)),
-            ("edit", lambda: msg.edit("Matador.py edited message test")),
+            ("edit", lambda: msg.edit(content + " edited")),
             ("reaction add", lambda: msg.add_reaction("👍")),
             ("reaction remove", lambda: msg.remove_reaction("👍")),
             ("pin", msg.pin), ("unpin", msg.unpin), ("delete", msg.delete),
@@ -284,8 +317,12 @@ async def sdkmessage(ctx: commands.Context):
         ok, uploaded = await probe(results, "file upload", lambda: channel.upload(path))
         file_id = uploaded.get("id") if isinstance(uploaded, dict) else uploaded
         if ok and isinstance(file_id, (str, int)) and not isinstance(file_id, bool):
-            _, attachment = await probe(results, "send attachment",
-                                        lambda: channel.send("SDK file probe", files=[str(file_id)]))
+            content = "SDK file probe " + uuid4().hex
+            ok, attachment = await probe(results, "send attachment",
+                                         lambda: channel.send(content, files=[str(file_id)]))
+            if ok and attachment is None:
+                _, attachment = await probe(results, "find attachment message",
+                                             lambda: find_own_probe_message(channel, content))
             if attachment is not None:
                 await probe(results, "delete attachment message", attachment.delete)
         elif ok:
@@ -367,7 +404,150 @@ async def sdkdelete(ctx: commands.Context):
     await report(ctx, "Delete test", results or ["No resources from this process"])
 
 
+def moderation_server(ctx):
+    server = test_server(ctx)
+    if not TEST_OPERATOR_ID or not TEST_TARGET_BOT_ID:
+        raise ValueError("Set TEST_OPERATOR_ID and TEST_TARGET_BOT_ID first")
+    if ctx.author is None or ctx.author.id != TEST_OPERATOR_ID or ctx.author.bot:
+        raise ValueError("Only the configured test operator can run moderation probes")
+    if bot.user is None or bot.user.id == TEST_TARGET_BOT_ID:
+        raise ValueError("The target must be a separate test bot")
+    return server
+
+
+async def fetch_target(server):
+    member = await server.fetch_member(TEST_TARGET_BOT_ID)
+    if not member.bot or member.id != TEST_TARGET_BOT_ID:
+        raise ValueError("The configured target is not a verified bot member")
+    return member
+
+
+async def verify_target_absent(server):
+    try:
+        await server.fetch_member(TEST_TARGET_BOT_ID)
+    except matador.HTTPException as exc:
+        if exc.status == 404:
+            return
+        raise
+    raise RuntimeError("Target is still a member")
+
+
+async def verify_ban(server, expected):
+    bans = await bot.request("GET", f"/api/v1/servers/{server.id}/bans")
+    if not isinstance(bans, list):
+        raise ValueError("Unexpected ban list response")
+    present = any(isinstance(entry, dict) and isinstance(entry.get("user"), dict)
+                  and str(entry["user"].get("id")) == TEST_TARGET_BOT_ID
+                  for entry in bans)
+    if present != expected:
+        raise RuntimeError("Unexpected target ban state")
+
+
+async def verify_member_state(server, field, expected):
+    member = await fetch_target(server)
+    value = getattr(member, field)
+    if value != expected:
+        raise RuntimeError(f"Unexpected {field} after update")
+
+
+async def verify_timeout(server):
+    member = await fetch_target(server)
+    if member.timeout_until is None or member.timeout_until <= int(time.time()):
+        raise RuntimeError("Timeout was not applied")
+
+
+@bot.command()
+async def sdkmoderation(ctx: commands.Context):
+    """Test and restore the separate test bot's nickname and one-minute timeout."""
+    server = moderation_server(ctx)
+    results = []
+    async with _moderation_lock:
+        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
+        if ok:
+            original_nick = member.nick
+            test_nick = "sdk-test-" + uuid4().hex[:8]
+            try:
+                ok, _ = await probe(results, "nickname change", lambda: member.change_nickname(test_nick))
+                if ok:
+                    await probe(results, "verify nickname", lambda: verify_member_state(server, "nick", test_nick))
+            finally:
+                await probe(results, "restore nickname", lambda: member.change_nickname(original_nick))
+                await probe(results, "verify restored nickname", lambda: verify_member_state(server, "nick", original_nick))
+            if member.timeout_until is not None:
+                results.append("timeout: SKIP (target already has a timeout)")
+            else:
+                try:
+                    ok, _ = await probe(results, "timeout 1 minute", lambda: member.timeout(1))
+                    if ok:
+                        await probe(results, "verify timeout", lambda: verify_timeout(server))
+                finally:
+                    await probe(results, "clear timeout", member.clear_timeout)
+                    await probe(results, "verify cleared timeout", lambda: verify_member_state(server, "timeout_until", None))
+    await report(ctx, "Moderation test (nickname and timeout)", results)
+
+
+@bot.command()
+async def sdkban(ctx: commands.Context, confirmation: str = ""):
+    """Ban the configured test bot, verify, and immediately attempt unban."""
+    server = moderation_server(ctx)
+    if confirmation != "confirm":
+        await ctx.reply("Use !sdkban confirm. This removes the test bot; re-invite it afterwards.")
+        return
+    results = []
+    async with _moderation_lock:
+        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
+        if ok:
+            ok, _ = await probe(results, "verify not already banned", lambda: verify_ban(server, False))
+            if ok:
+                try:
+                    ok, _ = await probe(results, "ban", member.ban)
+                    if ok:
+                        await probe(results, "verify banned member absent", lambda: verify_target_absent(server))
+                        await probe(results, "verify ban list", lambda: verify_ban(server, True))
+                finally:
+                    await probe(results, "unban", member.unban)
+                    await probe(results, "verify ban removed", lambda: verify_ban(server, False))
+    await report(ctx, "Ban/unban test (re-invite the test bot afterwards)", results)
+
+
+@bot.command()
+async def sdkunban(ctx: commands.Context, confirmation: str = ""):
+    """Recovery if the paired ban/unban probe was interrupted."""
+    server = moderation_server(ctx)
+    if confirmation != "confirm":
+        await ctx.reply("Use !sdkunban confirm for the configured target bot only.")
+        return
+    results = []
+    async with _moderation_lock:
+        ok, _ = await probe(results, "verify target ban", lambda: verify_ban(server, True))
+        if ok:
+            await probe(results, "unban", lambda: server.unban(TEST_TARGET_BOT_ID))
+            await probe(results, "verify ban removed", lambda: verify_ban(server, False))
+    await report(ctx, "Unban recovery test", results)
+
+
+@bot.command()
+async def sdkkick(ctx: commands.Context, confirmation: str = ""):
+    """Kick only the configured separate test bot."""
+    server = moderation_server(ctx)
+    if confirmation != "confirm":
+        await ctx.reply("Use !sdkkick confirm. Re-invite the test bot afterwards.")
+        return
+    results = []
+    async with _moderation_lock:
+        ok, member = await probe(results, "verify target bot", lambda: fetch_target(server))
+        if ok:
+            ok, _ = await probe(results, "kick", member.kick)
+            if ok:
+                await probe(results, "verify kicked member absent", lambda: verify_target_absent(server))
+    await report(ctx, "Kick test (re-invite the test bot afterwards)", results)
+
+
 if __name__ == "__main__":
+    if bool(TEST_OPERATOR_ID) != bool(TEST_TARGET_BOT_ID):
+        raise SystemExit("Set both TEST_OPERATOR_ID and TEST_TARGET_BOT_ID, or leave both empty.")
+    if TEST_TARGET_BOT_ID and not TEST_SERVER_ID:
+        raise SystemExit("Moderation tests require TEST_SERVER_ID.")
     if APP_ID and not TEST_SERVER_ID:
         raise SystemExit("Set TEST_SERVER_ID if APP_ID is set. Set only TEST_SERVER_ID for prefix probes.")
     if bot.auto_sync:
