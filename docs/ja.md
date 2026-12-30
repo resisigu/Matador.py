@@ -2,11 +2,21 @@
 
 Matador.chat向けの非公式Python SDKです。discord.pyに慣れた開発者が使いやすいよう、イベントデコレーターやBotクラスを備えています。
 
-## 実際のBotでテストする
+## 普段使いのBot実装例
 
-トークン不要の自動テストとは別に、GitHub内の [手動テストBot](https://github.com/resisigu/Matador.py/tree/main/tests) を用意しています。
-`tests/live_bot.py` を `tests/live_bot.local.py` にコピーし、先頭の `TOKEN` にトークンを設定して起動できます。
-ローカルのコピーはGit管理対象外です。スラッシュコマンドを試す場合はテスト用サーバーIDとアプリIDも設定してください。
+[`tests/live_bot.py`](../tests/live_bot.py) はテスト専用ではなく、通常のBot開発の見本です。イベント、プレフィックス・スラッシュコマンド、カード・ボタン・メニュー・フォーム、Kick/Ban/Timeout、カテゴリ・チャンネル・ロール管理、エラー処理を実装しています。
+
+```bash
+python -m pip install -e .
+export MATADOR_TOKEN="Botトークン"
+python tests/live_bot.py
+```
+
+管理コマンドは初期状態で無効です。`MATADOR_ADMIN_SERVER` と `MATADOR_ADMIN_IDS` に対象サーバー・実行を許可するユーザーID（カンマ区切り）を設定します。付与・解除できるロールは `MATADOR_ASSIGNABLE_ROLE_IDS` に設定します。Bot側の権限とロール順位も必要です。
+
+スラッシュコマンドを初回登録・更新する場合は `MATADOR_COMMAND_SERVER` と `MATADOR_SYNC_COMMANDS=1` を設定してください。指定範囲のアプリコマンドを一括置換します。全体登録は別途 `MATADOR_SYNC_GLOBAL=1` を明示しない限り実行しません。
+
+詳細なコマンド一覧・設定方法は [Bot実装例の説明](../tests/README.md) を参照してください。APIの実機検証専用スクリプトは [`tests/live_audit.py`](../tests/live_audit.py) に分離しています。
 
 ## 起動
 
@@ -54,7 +64,7 @@ bot.run()
 ```bash
 git pull
 python -m pip install -e .
-MATADOR_DEBUG=1 python tests/live_bot.local.py
+MATADOR_DEBUG=1 python tests/live_bot.py
 ```
 
 トークンを入れたローカルファイルは上書きしないでください。診断ログはイベント名と受信状況、本文の有無、コマンドの実行結果を表示します（トークンや本文は出力しません）。`MESSAGE_CREATE` が来ない場合は、Botのチャンネルアクセス権限とMessage content設定を確認し、再接続してください。設定が合っていても受信できない場合は、Matador側の配信状況を調べる必要があります。通常は `command_server` を指定しない場合、スラッシュコマンドは全サーバー向けに登録されます。
@@ -92,7 +102,7 @@ await member.clear_timeout()
 - タイムアウトは分単位（0〜40320）。0で解除、`member.timeout_until` はUnix秒、`member.nick` はニックネームです。変更後の値は再取得してください。
 - メンバー取得にはDeveloper Portalの **Server members** を有効にし、管理操作には適切な権限・ロール順位が必要です。
 - BanのHTTP 415はJSON本文 `{}` を送ることで修正しました。Unban後も再招待が必要です。
-- 手動検証では別のテストBotと実行者IDを設定し、`!sdkmoderation`、`!sdkban confirm`、`!sdkunban confirm`、`!sdkkick confirm` を実行できます。詳しくは [テスト手順](../tests/README.md)。
+- 手動検証用の `tests/live_audit.py` では別のテストBotと実行者IDを設定し、`!sdkmoderation`、`!sdkban confirm`、`!sdkunban confirm`、`!sdkkick confirm` を実行できます。詳しくは [テスト手順](../tests/README.md)。
 
 ### カテゴリ・ロールの権限設定
 
