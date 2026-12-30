@@ -6,7 +6,7 @@ The distribution is named `Matador.py` (PyPI normalizes this to `matador-py`), w
 
 - [ ] Verify the existing MIT license and package metadata.
 - [ ] Test against an actual invited bot in a private test server using the [manual test bot](https://github.com/resisigu/Matador.py/tree/main/tests) (message, command sync, interactions, reconnect, model shapes).
-- [ ] Verify the experimental file upload encoding and other incomplete response schemas.
+- [ ] Verify file upload encoding, moderation (nickname/timeout, kick, ban/unban using only a separate test bot), and other incomplete response schemas. Restore temporary settings and resources.
 - [ ] Set the version in pyproject.toml and matador/__init__.py consistently.
 - [ ] Run the test suite and build/check the distributions.
 - [ ] Confirm that the new version has not already been uploaded to PyPI. Review repository visibility and keep credentials out of version control.
