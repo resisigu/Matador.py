@@ -59,18 +59,40 @@ MATADOR_DEBUG=1 python tests/live_bot.local.py
 
 トークンを入れたローカルファイルは上書きしないでください。診断ログはイベント名と受信状況、本文の有無、コマンドの実行結果を表示します（トークンや本文は出力しません）。`MESSAGE_CREATE` が来ない場合は、Botのチャンネルアクセス権限とMessage content設定を確認し、再接続してください。設定が合っていても受信できない場合は、Matador側の配信状況を調べる必要があります。通常は `command_server` を指定しない場合、スラッシュコマンドは全サーバー向けに登録されます。
 
-## 0.2.0の実験機能
+## 0.3.0の機能・実機検証
 
-カテゴリ作成・子チャンネル作成、チャンネルのトピック・権限設定・削除、履歴取得、ピン、リアクション、入力中表示、メッセージ削除、ロール作成・名前変更・削除・付与・解除、Kick/Ban/Unbanを追加しました。
+カテゴリ作成・子チャンネル作成、チャンネルのトピック・権限設定・削除、履歴取得、ピン、リアクション、入力中表示、メッセージ削除、ロール作成・詳細編集・削除・付与・解除、Kick/Ban/Unban、ニックネーム変更・タイムアウト設定と解除に対応しています。
 
 ```python
 category = await server.create_category("Support")
 channel = await server.create_text_channel("tickets", category=category)
 ```
 
-これらはコミュニティSDKのAPI実装を参考にしており、公式仕様にない部分は実験版として提供します。モックテスト済みですが、新しいAPIは実Botで未確認です。一般ユーザーのログイントークンは使用せず、権限を付与した検証Botで確認してください。
+これらはコミュニティSDKのAPI実装を参考にしており、公式仕様にない部分は実験版として提供します。モックテストに加え、2026-12-30に専用のテストサーバーでカテゴリ・チャンネル・ロール操作、メッセージ、ファイル送信、Kick/Ban/Unban、ニックネーム変更・復元、タイムアウト設定・解除をBot認証で確認しました。一般ユーザーのログイントークンは使用せず、権限を付与した検証Botで確認してください。
 
 リポジトリのルートで `python -m pip install -e .` を実行した後、`python tests/probe_resources.py` を実行すると、専用テストサーバーにカテゴリとチャンネルを作成して、トピック・送信・履歴・リアクションを確認できます。作成した検証用リソースは確認のため残します。
+
+### メンバー管理（0.3.0）
+
+```python
+member = await server.fetch_member(user_id)
+
+await member.change_nickname("新しいニックネーム")
+await member.change_nickname(None)   # 元のユーザー名に戻す
+await member.timeout(10)             # 10分間
+await member.clear_timeout()
+
+# 明示的に実行する管理操作
+# await member.kick()
+# await member.ban()
+# await member.unban()
+```
+
+- `Server` からも `change_nickname(user_id, nickname)`、`timeout(user_id, minutes)`、`clear_timeout(user_id)`、`kick(user_id)`、`ban(user_id)`、`unban(user_id)` を呼べます。
+- タイムアウトは分単位（0〜40320）。0で解除、`member.timeout_until` はUnix秒、`member.nick` はニックネームです。変更後の値は再取得してください。
+- メンバー取得にはDeveloper Portalの **Server members** を有効にし、管理操作には適切な権限・ロール順位が必要です。
+- BanのHTTP 415はJSON本文 `{}` を送ることで修正しました。Unban後も再招待が必要です。
+- 手動検証では別のテストBotと実行者IDを設定し、`!sdkmoderation`、`!sdkban confirm`、`!sdkunban confirm`、`!sdkkick confirm` を実行できます。詳しくは [テスト手順](../tests/README.md)。
 
 ### カテゴリ・ロールの権限設定
 
@@ -92,4 +114,4 @@ await category.set_permissions("ユーザーIDを数字に置き換える", memb
 
 詳細は [APIガイド](guide.md) と [サンプル](../examples/) を参照してください。
 
-**注意:** 0.2.0は通常リリースですが、引き続き開発中です。Gateway認証とプレフィックス・スラッシュコマンドは実Botで確認されています。他の機能にはモックテストのみの実験的APIが含まれ、実環境での互換性を保証するものではありません。
+**注意:** 0.3.0は通常リリース向けのバージョンですが、引き続き開発中です。未公開仕様のAPIは実験的機能であり、すべてのオプションや将来の互換性を保証するものではありません。PyPIの公開状況はパッケージページで確認してください。
