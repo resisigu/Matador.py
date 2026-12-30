@@ -9,19 +9,72 @@ python -m pip install -e ".[dev]"
 python -m unittest discover -s tests -v
 ```
 
+## Full bot example / 通常のBot実装例
+
+[`live_bot.py`](live_bot.py) is a working example for building a real bot, not an API test runner. It contains standard prefix and slash commands, cards/buttons/menus/forms, event and error handling, member moderation, and channel/role creation and assignment. It does not create test resources or run administrative actions on startup.
+
+Install the SDK, invite your Bot, and enable **Message content** in the developer portal for prefix commands. Enable **Server members** if using member lookup.
+
+```bash
+python -m pip install -e .
+export MATADOR_TOKEN="YOUR_BOT_TOKEN"
+python tests/live_bot.py
+```
+
+Public commands work with just a token. Set the following optional environment variables before starting to enable more of the example. The SDK does not load .env files automatically.
+
+| Variable | Purpose |
+| --- | --- |
+| `MATADOR_PREFIX` | Command prefix (default `!`). |
+| `MATADOR_APP_ID` | Application ID, if needed for command synchronization. |
+| `MATADOR_COMMAND_SERVER` | Server ID for registering slash commands. |
+| `MATADOR_SYNC_COMMANDS=1` | Explicitly replace application commands in the configured scope. Off by default; use only when updating command definitions. |
+| `MATADOR_SYNC_GLOBAL=1` | Explicitly allow global synchronization when no command server is specified. |
+| `MATADOR_ADMIN_SERVER` | Server ID where management commands are authorized. |
+| `MATADOR_ADMIN_IDS` | Comma-separated trusted human operator user IDs. |
+| `MATADOR_ASSIGNABLE_ROLE_IDS` | Comma-separated IDs of reviewed, non-privileged roles that the operators may assign/remove. |
+
+Try `!ping`, `!help`, `!serverinfo`, and (after slash command registration) `/ping`, `/help`, `/about`, `/tools`. The utilities menu demonstrates buttons, native menus and a text-length form.
+
+For example, to enable management commands for an operator in one server:
+
+```bash
+export MATADOR_ADMIN_SERVER="123456789"
+export MATADOR_ADMIN_IDS="987654321"
+export MATADOR_ASSIGNABLE_ROLE_IDS="123456790"
+python tests/live_bot.py
+```
+
+The IDs shown are placeholders; use your actual server, operator and reviewed role IDs. Administrators can run:
+
+| Command | Purpose |
+| --- | --- |
+| `!memberinfo <user>` | Fetch member, nickname and timeout info. |
+| `!kick <user>`, `!ban <user>`, `!unban <user>` | Remove, ban and unban a member. |
+| `!timeout <user> <minutes>`, `!untimeout <user>` | Set or clear a timeout. |
+| `!nick <user> <name>`, `!resetnick <user>` | Change or reset a nickname. |
+| `!category <name>` | Create a category. |
+| `!textchannel <name> [category ID]`, `!voicechannel <name> [category ID]` | Create a channel; quote names containing spaces. |
+| `!role <name>` | Create a zero-permission role. |
+| `!addrole <user> <role>`, `!removerole <user> <role>` | Assign or remove a configured role. |
+
+Use numeric IDs or member/role mentions for user and role arguments. Management commands are real operations, not simulations, and default to disabled. The allowlist is application-level authorization, not automatic server-role permission detection. The Bot must also have the appropriate platform permissions/role hierarchy. Review permissions, operational logging, hosting and command behavior before using this starting point in a production community.
+
 ## Manual live test / 実際のBotでのテスト
+
+For API verification only, use [`live_audit.py`](live_audit.py). This preserves the separate `!sdk*` probes.
 
 1. In the Matador developer portal, obtain your Bot token, invite your bot to a **private test server**, and enable **Message content** for prefix commands.
 2. Copy the editable test bot and install the SDK:
 
 ```bash
 python -m pip install -e .
-cp tests/live_bot.py tests/live_bot.local.py
+cp tests/live_audit.py tests/live_audit.local.py
 ```
 
-On Windows PowerShell use `Copy-Item tests/live_bot.py tests/live_bot.local.py` instead of `cp`.
+On Windows PowerShell use `Copy-Item tests/live_audit.py tests/live_audit.local.py` instead of `cp`.
 
-3. Open `tests/live_bot.local.py` and set the values at the top:
+3. Open `tests/live_audit.local.py` and set the values at the top:
 
 ```python
 TOKEN = "YOUR_BOT_TOKEN"
@@ -37,12 +90,12 @@ The local copy is ignored by Git. Alternatively, run the original script without
 4. Launch the bot:
 
 ```bash
-MATADOR_DEBUG=1 python tests/live_bot.local.py
+MATADOR_DEBUG=1 python tests/live_audit.local.py
 ```
 
 The SDK logs every application WebSocket frame's type/length, event name, parsed-message metadata and prefix dispatch result, without printing message text, authorization headers or interaction tokens. On Windows PowerShell, set `$env:MATADOR_DEBUG="1"` before launching. The current tracked script enables debug by default.
 
-If the local copy predates the fix, run `git pull` and `python -m pip install -e .` first; do not overwrite your gitignored file containing credentials. Verify the imported version with `python -c "import matador; print(matador.__version__, matador.__file__)"`. To run a fresh prefix-only probe, leave both IDs unset and execute `python tests/live_bot.py` (enter the token at the hidden prompt).
+If the local copy predates the fix, run `git pull` and `python -m pip install -e .` first; do not overwrite your gitignored file containing credentials. Verify the imported version with `python -c "import matador; print(matador.__version__, matador.__file__)"`. To run a fresh prefix-only probe, leave both IDs unset and execute `python tests/live_audit.py` (enter the token at the hidden prompt).
 
 - No `gateway event=MESSAGE_CREATE` after a human sends a message: check the app's Message content setting, reconnect after changing it, ensure the bot has access to the channel, and verify that slash interactions still arrive on this same process. The SDK cannot create a gateway event which the service did not send.
 - `content_present=False`: body is not delivered; the SDK does not fetch a redacted body.
@@ -65,7 +118,7 @@ The manual bot is not executed by CI and is not distributed on PyPI.
 
 ### 0.3.0 live probes
 
-Pull the latest code, then run `python tests/live_bot.py` and enter the Bot token at the hidden prompt. Set both `MATADOR_APP_ID` and `MATADOR_TEST_SERVER` to enable slash command registration and server-scoped probes. This avoids overwriting your existing local token file.
+Pull the latest code, then run `python tests/live_audit.py` and enter the Bot token at the hidden prompt. Set both `MATADOR_APP_ID` and `MATADOR_TEST_SERVER` to enable slash command registration and server-scoped probes. This avoids overwriting your existing local token file.
 
 - `!sdkhelp`: command list.
 - `!sdkinfo`: bot identity, member lookup, cached server/category counts and visible role masks.
