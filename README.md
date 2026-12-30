@@ -4,8 +4,8 @@ An **unofficial**, asynchronous Python SDK for building bots for [Matador.chat](
 Inspired by the developer experience of discord.py, but implemented independently using the
 [Matador developer documentation](https://matador.chat/developers/docs).
 
-**Status:** 0.2.0 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
-Gateway authentication, slash commands, and prefix commands have been exercised with a real bot. Other features have local mock-server coverage, but live compatibility is not guaranteed.
+**Status:** 0.3.0 — regular release, under active development. Protocol fixtures and local mock-server tests are available in the GitHub repository. The latest published release may differ; check PyPI.
+Gateway authentication, prefix/slash commands, interaction responses, messages, file upload, category/channel operations, role operations and moderation have been exercised with Bot credentials in a dedicated test server. Some API variants still have only mock coverage; live compatibility is not guaranteed.
 This project is not affiliated with or endorsed by Matador.chat.
 
 ## Installation
@@ -89,7 +89,7 @@ If no message event appears, check the bot's channel visibility first. Message c
 | OAuth2 | PKCE, authorization URL, token exchange/refresh, discovery, profile and authorized servers |
 | HTTP | JSON, errors, 429 retries; raw request escape hatch |
 
-The 0.2.0 release includes experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage. Category, role and moderation operations, including kick, ban, unban, nickname changes and timeouts, have also been tested with Bot credentials in a dedicated test server. Undocumented routes remain experimental. Successful message sends or edits may return `None` on an empty response.
+The 0.3.0 SDK includes experimental category and server-management helpers, based on community SDK contracts (see [API guide](https://github.com/resisigu/Matador.py/blob/main/docs/guide.md)). These helpers have mock-server coverage. Category, role and moderation operations, including kick, ban, unban, nickname changes and timeouts, have also been tested with Bot credentials in a dedicated test server. Undocumented routes remain experimental. Successful message sends or edits may return `None` on an empty response.
 
 | Experimental APIs | Helpers |
 | --- | --- |
@@ -117,9 +117,15 @@ await member.change_nickname("New nickname")
 await member.change_nickname(None)  # reset
 await member.timeout(10)  # minutes
 await member.clear_timeout()
+# Explicit moderation actions:
+# await member.kick()
+# await member.ban()
+# await member.unban()
 ```
 
 Kick, ban and unban are also available on both `Server` and `Member`. Fetch the member again to read fresh `nick` and `timeout_until` fields. Member lookup requires the **Server members** developer portal setting; moderation requires suitable server permissions and role hierarchy.
+
+The 0.3.0 update fixes the Ban request by including the required JSON body. See [live test commands](https://github.com/resisigu/Matador.py/tree/main/tests#030-live-probes) for safe, opt-in nickname/timeout and kick/ban/unban tests against a separate test bot.
 
 ### Cards and buttons
 
