@@ -24,6 +24,10 @@ cd Matador.py
 python -m pip install -e .
 ```
 
+## Full bot example
+
+[`tests/live_bot.py`](tests/live_bot.py) is a normal, deployable-style bot example with prefix/slash commands, native components, error handling and explicitly authorized management commands. It reads its token from the environment and does not run API probes. See the [setup guide](tests/README.md#full-bot-example--通常のbot実装例). The dedicated API test runner remains available as [`tests/live_audit.py`](tests/live_audit.py).
+
 ## Your first bot
 
 1. Create an app in the [developer portal](https://matador.chat/developers).
@@ -63,7 +67,7 @@ bot.run()  # Reads MATADOR_TOKEN from the environment
 For a prefix bot you can also use `bot.run("TOKEN")`, but environment variables are safer.
 Use `await bot.start()` from an existing asyncio event loop instead of `run()`.
 
-If prefix commands do not respond, use `commands.Bot("!", debug=True)` or set `MATADOR_DEBUG=1`. The logs distinguish missing gateway events, omitted content, sender lookup, and command failures. See [live testing](https://github.com/resisigu/Matador.py/tree/main/tests) in the repository.
+If prefix commands do not respond, use `commands.Bot("!", debug=True)` or set `MATADOR_DEBUG=1`. The logs distinguish missing gateway events, omitted content, sender lookup, and command failures. See the [full bot example](https://github.com/resisigu/Matador.py/blob/main/tests/live_bot.py) and [live testing guide](https://github.com/resisigu/Matador.py/tree/main/tests) in the repository.
 
 > Matador's documented command registration is a bulk **replacement** of your application's commands.
 > Define the full command set before startup. While developing, use
@@ -125,7 +129,7 @@ await member.clear_timeout()
 
 Kick, ban and unban are also available on both `Server` and `Member`. Fetch the member again to read fresh `nick` and `timeout_until` fields. Member lookup requires the **Server members** developer portal setting; moderation requires suitable server permissions and role hierarchy.
 
-The 0.3.0 update fixes the Ban request by including the required JSON body. See [live test commands](https://github.com/resisigu/Matador.py/tree/main/tests#030-live-probes) for safe, opt-in nickname/timeout and kick/ban/unban tests against a separate test bot.
+The 0.3.0 update fixes the Ban request by including the required JSON body. See [live_audit.py test commands](https://github.com/resisigu/Matador.py/tree/main/tests#030-live-probes) for safe, opt-in nickname/timeout and kick/ban/unban tests against a separate test bot.
 
 ### Cards and buttons
 
